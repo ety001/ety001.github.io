@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width">
+<meta name="theme-color" content="#222"><meta name="generator" content="Hexo 7.3.0">
+
+  <link rel="apple-touch-icon" sizes="180x180" href="/img/favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/img/favicon.ico">
+  <link rel="icon" type="image/png" sizes="16x16" href="/img/favicon.ico">
+  <link rel="mask-icon" href="/img/favicon.ico" color="#222">
+  <link rel="manifest" href="/site.webmanifest">
+
+<link rel="stylesheet" href="/css/main.css">
+
+
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/7.3.1/css/all.min.css" integrity="sha256-4Lad8m4ZWW1Lgb9+sMVLYEfnIh7BjV1NQMEe79Pviks=" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/animate.css/3.1.1/animate.min.css" integrity="sha256-PR7ttpcvz8qrF57fur/yAx1qXMFJeJFiA6pSzWi0OIE=" crossorigin="anonymous">
+
+<script class="next-config" data-name="main" type="application/json">{"hostname":"blog.akawa.ink","root":"/","images":"/images","scheme":"Pisces","darkmode":false,"version":"8.29.1","exturl":false,"sidebar":{"position":"left","width_expanded":320,"width_dual_column":240,"display":"post","padding":18,"offset":12},"hljswrap":true,"codeblock":{"theme":{"light":"default","dark":"stackoverflow-dark"},"prism":{"light":"prism","dark":"prism-dark"},"copy_button":{"enable":false,"style":null},"fold":{"enable":false,"height":500},"language":false},"bookmark":{"enable":false,"color":"#222","save":"auto"},"mediumzoom":false,"lazyload":false,"pangu":false,"comments":{"style":"tabs","active":null,"storage":true,"lazyload":false,"nav":null},"stickytabs":false,"motion":{"enable":true,"async":false,"duration":200,"transition":{"menu_item":"fadeInDown","post_block":"fadeIn","post_header":"fadeInDown","post_body":"fadeInDown","coll_header":"fadeInLeft","sidebar":"fadeInUp"}},"i18n":{"placeholder":"搜索...","empty":"没有找到任何搜索结果：${query}","hits_time":"找到 ${hits} 个搜索结果（用时 ${time} 毫秒）","hits":"找到 ${hits} 个搜索结果"},"path":"/search.xml","localsearch":{"enable":true,"top_n_per_article":1,"unescape":false,"preload":false,"trigger":"auto"}}</script><script src="/js/config.js" defer></script>
+
+    <meta name="description" content="引子家里有台带 64G 内存的 Jetson 边缘计算设备（AGX Orin），上面跑着 Ollama，常驻一个 27B 的量化模型。想法很朴素：让这个本地模型接入 Agent 框架（我用的两个是 Hermes Agent 和 pi coding agent），替我干点离线的开发活。 但理想和现实之间隔着一道鸿沟：模型直接接上框架后，慢到不可用——一次 API 调用 31 分钟，一个任务跑几个小时">
+<meta property="og:type" content="article">
+<meta property="og:title" content="让本地 27B 模型在 Agent 框架里真正干活：一次完整调优实录">
+<meta property="og:url" content="https://blog.akawa.ink/2026/09/06/tuning-local-27b-model-for-agent-frameworks.html">
+<meta property="og:site_name" content="Akawa">
+<meta property="og:description" content="引子家里有台带 64G 内存的 Jetson 边缘计算设备（AGX Orin），上面跑着 Ollama，常驻一个 27B 的量化模型。想法很朴素：让这个本地模型接入 Agent 框架（我用的两个是 Hermes Agent 和 pi coding agent），替我干点离线的开发活。 但理想和现实之间隔着一道鸿沟：模型直接接上框架后，慢到不可用——一次 API 调用 31 分钟，一个任务跑几个小时">
+<meta property="og:locale" content="zh_CN">
+<meta property="article:published_time" content="2026-09-06T13:30:00.000Z">
+<meta property="article:modified_time" content="2026-09-06T14:02:14.000Z">
+<meta property="article:author" content="ETY001">
+<meta property="article:tag" content="经验">
+<meta property="article:tag" content="AI">
+<meta property="article:tag" content="Ollama">
+<meta property="article:tag" content="性能调优">
+<meta property="article:tag" content="LLM">
+<meta property="article:tag" content="Agent">
+<meta name="twitter:card" content="summary">
+
+
+<link rel="canonical" href="https://blog.akawa.ink/2026/09/06/tuning-local-27b-model-for-agent-frameworks.html">
+
+
+<script class="next-config" data-name="page" type="application/json">{"sidebar":"","isHome":false,"isPost":true,"lang":"zh-CN","comments":true,"permalink":"https://blog.akawa.ink/2026/09/06/tuning-local-27b-model-for-agent-frameworks.html","path":"2026/09/06/tuning-local-27b-model-for-agent-frameworks.html","title":"让本地 27B 模型在 Agent 框架里真正干活：一次完整调优实录"}</script>
+
+<script class="next-config" data-name="calendar" type="application/json">""</script>
+<title>让本地 27B 模型在 Agent 框架里真正干活：一次完整调优实录 | Akawa</title>
+  
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-60YZJHHP9K"></script>
+  <script class="next-config" data-name="google_analytics" type="application/json">{"tracking_id":"G-60YZJHHP9K","only_pageview":false,"measure_protocol_api_secret":null}</script>
+  <script src="/js/third-party/analytics/google-analytics.js" defer></script>
+
+
+
+
+
+
+
+
+  
+<script src="/js/utils.js" defer></script><script src="/js/motion.js" defer></script><script src="/js/sidebar.js" defer></script><script src="/js/next-boot.js" defer></script>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/hexo-generator-searchdb/1.5.0/search.js" integrity="sha256-xFC6PJ82SL9b3WkGjFavNiA9gm5z6UBxWPiu4CYjptg=" crossorigin="anonymous" defer></script>
+<script src="/js/third-party/search/local-search.js" defer></script>
+
+
+
+
+
+
+
+  
+
+
+
+
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7536831447654223" crossorigin="anonymous"></script>
+  <noscript>
+    <link rel="stylesheet" href="/css/noscript.css">
+  </noscript>
+<link rel="alternate" href="/atom.xml" title="Akawa" type="application/atom+xml">
+</head>
+
+<body itemscope itemtype="http://schema.org/WebPage" class="use-motion">
+  <div class="headband"></div>
+
+  <main class="main">
+    <div class="column">
+      <header class="header" itemscope itemtype="http://schema.org/WPHeader"><div class="site-brand-container">
+  <div class="site-nav-search popup-trigger" aria-label="搜索" role="button">
+      <i class="fa fa-search fa-fw fa-lg"></i>
+  </div>
+
+  <div class="site-meta">
+
+    <a href="/" class="brand" rel="start">
+      <i class="logo-line"></i>
+      <p class="site-title">Akawa</p>
+      <i class="logo-line"></i>
+    </a>
+      <p class="site-subtitle" itemprop="description">ETY001的博客</p>
+  </div>
+
+  <div class="site-nav-toggle" aria-label="切换导航栏" role="button">
+      <i class="fa fa-ellipsis fa-fw fa-lg"></i>
+  </div>
+</div>
+
+
+
+<nav class="site-nav">
+  <ul class="main-menu menu"><li class="menu-item menu-item-首页"><a href="/" rel="section"><i class="fa fa-home fa-fw"></i>首页</a></li><li class="menu-item menu-item-生活"><a href="/life" rel="section"><i class="fa fa-bicycle fa-fw"></i>生活</a></li><li class="menu-item menu-item-关于"><a href="/about/" rel="section"><i class="fa fa-user fa-fw"></i>关于</a></li><li class="menu-item menu-item-dm实验室"><a href="/lab/" rel="section"><i class="fa fa-gear fa-fw"></i>DM实验室</a></li><li class="menu-item menu-item-捐助"><a href="/donate/" rel="section"><i class="fa fa-star fa-fw"></i>捐助</a></li><li class="menu-item menu-item-categories"><a href="/categories/" rel="section"><i class="fa fa-th fa-fw"></i>分类</a></li><li class="menu-item menu-item-标签云"><a href="/tags/" rel="section"><i class="fa fa-tags fa-fw"></i>标签云</a></li><li class="menu-item menu-item-归档"><a href="/archives/" rel="section"><i class="fa fa-archive fa-fw"></i>归档</a></li><li class="menu-item menu-item-友链"><a href="/friendsblog/" rel="section"><i class="fa fa-link fa-fw"></i>友链</a></li>
+      <li class="menu-item menu-item-search">
+        <a role="button" class="popup-trigger"><i class="fa fa-search fa-fw"></i>搜索
+        </a>
+      </li>
+  </ul>
+</nav>
+
+
+
+  
+  <template id="search-popup-template"><div class="search-pop-overlay">
+    <div class="popup search-popup">
+      <div class="search-header">
+        <span class="search-icon">
+          <i class="fa fa-search"></i>
+        </span>
+        <div class="search-input-container">
+          <input autocomplete="off" autocapitalize="off" maxlength="80"
+                placeholder="搜索..." spellcheck="false"
+                type="search" class="search-input">
+        </div>
+        <span class="popup-btn-close" role="button">
+          <i class="fa fa-times-circle"></i>
+        </span>
+      </div>
+      <div class="search-result-container">
+        <div class="search-result-icon">
+          <i class="fa fa-spinner fa-pulse fa-5x"></i>
+        </div>
+      </div>
+    </div>
+  </div></template>
+
+</header>
+        
+  
+  <aside class="sidebar">
+
+    <div class="sidebar-inner sidebar-nav-active sidebar-toc-active">
+      <ul class="sidebar-nav">
+        <li class="sidebar-nav-toc">
+          文章目录
+        </li>
+        <li class="sidebar-nav-overview">
+          站点概览
+        </li>
+      </ul>
+
+      <div class="sidebar-panel-container">
+        <!--noindex-->
+        <div class="post-toc-wrap sidebar-panel">
+            <div class="post-toc animated"><ol class="nav"><li class="nav-item nav-level-1"><a class="nav-link" href="#%E5%BC%95%E5%AD%90"><span class="nav-number">1.</span> <span class="nav-text">引子</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E4%B8%80%E3%80%81%E9%97%AE%E9%A2%98%EF%BC%9A%E6%A8%A1%E5%9E%8B%E4%B8%8D%E6%98%AF%E4%B8%8D%E8%83%BD%E5%B9%B2%EF%BC%8C%E6%98%AF%E3%80%8C%E6%80%9D%E8%80%83%E3%80%8D%E5%A4%B1%E6%8E%A7"><span class="nav-number">2.</span> <span class="nav-text">一、问题：模型不是不能干，是「思考」失控</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E4%BA%8C%E3%80%81%E8%B0%83%E4%BC%98%E4%B8%89%E6%9D%BF%E6%96%A7"><span class="nav-number">3.</span> <span class="nav-text">二、调优三板斧</span></a><ol class="nav-child"><li class="nav-item nav-level-2"><a class="nav-link" href="#1-%E6%9C%8D%E5%8A%A1%E7%AB%AF%EF%BC%9A%E8%AE%A9%E6%A8%A1%E5%9E%8B%E5%B8%B8%E9%A9%BB%E6%98%BE%E5%AD%98-%E5%BC%80%E6%BB%A1%E4%B8%8A%E4%B8%8B%E6%96%87"><span class="nav-number">3.1.</span> <span class="nav-text">1. 服务端：让模型常驻显存 + 开满上下文</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#2-%E5%85%B3%E9%97%AD%E6%80%9D%E8%80%83%EF%BC%9A%E4%B8%89%E4%B8%AA%E5%AE%A2%E6%88%B7%E7%AB%AF%EF%BC%8C%E4%B8%89%E7%A7%8D%E5%A7%BF%E5%8A%BF"><span class="nav-number">3.2.</span> <span class="nav-text">2. 关闭思考：三个客户端，三种姿势</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#3-%E5%AE%A2%E6%88%B7%E7%AB%AF%E8%B6%85%E6%97%B6%E4%B8%8E%E4%B8%8A%E4%B8%8B%E6%96%87%E9%85%8D%E7%BD%AE"><span class="nav-number">3.3.</span> <span class="nav-text">3. 客户端超时与上下文配置</span></a></li></ol></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E4%B8%89%E3%80%81%E9%AA%8C%E6%94%B6%EF%BC%9A%E6%80%8E%E4%B9%88%E8%AF%81%E6%98%8E%E3%80%8C%E8%83%BD%E6%AD%A3%E5%B8%B8%E5%B9%B2%E6%B4%BB%E4%BA%86%E3%80%8D"><span class="nav-number">4.</span> <span class="nav-text">三、验收：怎么证明「能正常干活了」</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E5%9B%9B%E3%80%81%E8%BF%99%E5%8F%B0%E8%AE%BE%E5%A4%87%E7%8E%B0%E5%9C%A8%E7%9A%84%E5%AE%9A%E4%BD%8D"><span class="nav-number">5.</span> <span class="nav-text">四、这台设备现在的定位</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E5%B0%BE%E5%A3%B0"><span class="nav-number">6.</span> <span class="nav-text">尾声</span></a></li></ol></div>
+        </div>
+        <!--/noindex-->
+
+        <div class="site-overview-wrap sidebar-panel">
+          <div class="site-author animated" itemprop="author" itemscope itemtype="http://schema.org/Person">
+    <img class="site-author-image" itemprop="image" alt="ETY001"
+      src="/img/logo.jpg">
+  <p class="site-author-name" itemprop="name">ETY001</p>
+  <div class="site-description" itemprop="description">ETY001的博客</div>
+</div>
+<div class="site-state-wrap animated">
+  <nav class="site-state">
+      <div class="site-state-item site-state-posts">
+        <a href="/archives/">
+          <span class="site-state-item-count">492</span>
+          <span class="site-state-item-name">日志</span>
+        </a>
+      </div>
+      <div class="site-state-item site-state-tags">
+          <a href="/tags/">
+        <span class="site-state-item-count">87</span>
+        <span class="site-state-item-name">标签</span></a>
+      </div>
+  </nav>
+</div>
+  <div class="links-of-author animated">
+      <span class="links-of-author-item">
+        <a href="https://github.com/ety001" title="GitHub → https:&#x2F;&#x2F;github.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="github fa-fw"></i>GitHub</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="mailto:work@akawa.ink" title="E-Mail → mailto:work@akawa.ink" rel="noopener me" target="_blank"><i class="envelope fa-fw"></i>E-Mail</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="https://weibo.com/ety001" title="Weibo → https:&#x2F;&#x2F;weibo.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="weibo fa-fw"></i>Weibo</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="https://twitter.com/ety001" title="Twitter → https:&#x2F;&#x2F;twitter.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="twitter fa-fw"></i>Twitter</a>
+      </span>
+  </div>
+
+        </div>
+      </div>
+    </div>
+
+    
+  </aside>
+
+
+    </div>
+
+    <div class="main-inner post posts-expand">
+
+
+  
+
+
+<div class="post-block">
+  
+  
+
+  <article itemscope itemtype="http://schema.org/Article" class="post-content" lang="zh-CN">
+    <link itemprop="mainEntityOfPage" href="https://blog.akawa.ink/2026/09/06/tuning-local-27b-model-for-agent-frameworks.html">
+
+    <span hidden itemprop="author" itemscope itemtype="http://schema.org/Person">
+      <meta itemprop="image" content="/img/logo.jpg">
+      <meta itemprop="name" content="ETY001">
+    </span>
+
+    <span hidden itemprop="publisher" itemscope itemtype="http://schema.org/Organization">
+      <meta itemprop="name" content="Akawa">
+      <meta itemprop="description" content="ETY001的博客">
+    </span>
+
+    <span hidden itemprop="post" itemscope itemtype="http://schema.org/CreativeWork">
+      <meta itemprop="name" content="让本地 27B 模型在 Agent 框架里真正干活：一次完整调优实录 | Akawa">
+      <meta itemprop="description" content="">
+    </span>
+      <header class="post-header">
+        <h1 class="post-title" itemprop="name headline">
+          让本地 27B 模型在 Agent 框架里真正干活：一次完整调优实录
+        </h1>
+
+        <div class="post-meta-container">
+          <div class="post-meta">
+    <span class="post-meta-item">
+      <span class="post-meta-item-icon">
+        <i class="far fa-calendar"></i>
+      </span>
+      <span class="post-meta-item-text">发表于</span>
+
+      <time title="创建时间：2026-09-06 21:30:00" itemprop="dateCreated datePublished" datetime="2026-09-06T21:30:00+08:00">2026-09-06</time>
+    </span>
+
+  
+</div>
+
+        </div>
+      </header>
+
+    
+    
+    
+    <div class="post-body" itemprop="articleBody"><h1 id="引子"><a href="#引子" class="headerlink" title="引子"></a>引子</h1><p>家里有台带 64G 内存的 Jetson 边缘计算设备（AGX Orin），上面跑着 Ollama，常驻一个 27B 的量化模型。想法很朴素：让这个本地模型接入 Agent 框架（我用的两个是 Hermes Agent 和 pi coding agent），替我干点离线的开发活。</p>
+<p>但理想和现实之间隔着一道鸿沟：模型直接接上框架后，<strong>慢到不可用</strong>——一次 API 调用 31 分钟，一个任务跑几个小时出不来东西。这篇文章记录完整的调优过程：从定位根因、三个层面的参数修正，到最后用一套「强模型评审 + 弱模型回炉修复」的循环，让本地 27B 模型自主完成了一个 LocalSend 类应用的完整开发，并通过了 98&#x2F;100 的评审验收。</p>
+<p>如果你也在边缘设备上跑本地模型做 Agent 开发，这篇文章里的坑和数字应该能帮你省不少时间。</p>
+<h1 id="一、问题：模型不是不能干，是「思考」失控"><a href="#一、问题：模型不是不能干，是「思考」失控" class="headerlink" title="一、问题：模型不是不能干，是「思考」失控"></a>一、问题：模型不是不能干，是「思考」失控</h1><p>先看一组对比数据。调优前，模型在 Agent 框架里执行一个开发任务：</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">API call #1: latency=94.8s   (20K 系统 prompt 首次 prefill)</span><br><span class="line">API call #2: latency=1876.0s out=13838 tokens   ← 31 分钟！</span><br></pre></td></tr></table></figure>
+
+<p>第二次调用生成了 13838 个 token，其中 9-13K 是模型内联的 <code>&lt;think&gt;</code> 推理文本。这类思考型模型（thinking model）默认在每次回复前先「想」——问题在于 Agent 场景下它想得太多、太发散，而边缘设备的生成速度只有 <strong>7-8 token&#x2F;s</strong>，13000 个思考 token 就是 27 分钟纯烧在没人看的内心独白上。</p>
+<p>关键认知：<strong>对于 27B 这个量级的模型 + 8 tok&#x2F;s 的速度，关闭思考不是「降低质量换速度」，而是「去掉负收益部分」</strong>。它的长思考既不是高质量推理（27B 上限摆在那），又吞掉了绝大部分时间预算。</p>
+<h1 id="二、调优三板斧"><a href="#二、调优三板斧" class="headerlink" title="二、调优三板斧"></a>二、调优三板斧</h1><h2 id="1-服务端：让模型常驻显存-开满上下文"><a href="#1-服务端：让模型常驻显存-开满上下文" class="headerlink" title="1. 服务端：让模型常驻显存 + 开满上下文"></a>1. 服务端：让模型常驻显存 + 开满上下文</h2><p>Ollama 默认 5 分钟无请求就释放显存，下次请求要重新加载 18GB 的模型权重（一分钟起步）。对 Agent 这种「想一下、跑个工具、再想一下」的使用模式是灾难。</p>
+<p>Docker compose override（Ollama 容器场景的标准做法）：</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">services:</span></span><br><span class="line">  <span class="attr">ollama:</span></span><br><span class="line">    <span class="attr">environment:</span></span><br><span class="line">      <span class="attr">OLLAMA_CONTEXT_LENGTH:</span> <span class="string">&quot;524288&quot;</span></span><br><span class="line">      <span class="attr">OLLAMA_KEEP_ALIVE:</span> <span class="string">&quot;8760h&quot;</span></span><br></pre></td></tr></table></figure>
+
+<p>两个坑：</p>
+<ul>
+<li><strong><code>KEEP_ALIVE: &quot;-1&quot;</code>（官方文档里的永久驻留写法）这个构建不认</strong>，报 <code>time: missing unit in duration &quot;-1&quot;</code>。必须带单位，<code>8760h</code> 即一年。</li>
+<li><code>OLLAMA_CONTEXT_LENGTH</code> 设 524288，运行时会被自动钳到模型 GGUF 的真实上限（本例 262144）。KV cache 用 q8_0 量化 + flash attention，262K 上下文在 64G 设备上放得下。</li>
+</ul>
+<p>验证是否真的常驻：看容器日志里 <code>runner ... duration=8760h0m0s</code>，以及 <code>ps aux | grep llama-server</code> 确认进程带着 <code>-c 262144</code> 存活。</p>
+<h2 id="2-关闭思考：三个客户端，三种姿势"><a href="#2-关闭思考：三个客户端，三种姿势" class="headerlink" title="2. 关闭思考：三个客户端，三种姿势"></a>2. 关闭思考：三个客户端，三种姿势</h2><p>这是整个调优的核心。Ollama 的 OpenAI 兼容接口支持顶层 <code>reasoning_effort</code> 字段（较新版本，对应上游 issue #25758）：</p>
+<figure class="highlight json"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="punctuation">&#123;</span><span class="attr">&quot;model&quot;</span><span class="punctuation">:</span> <span class="string">&quot;...&quot;</span><span class="punctuation">,</span> <span class="attr">&quot;messages&quot;</span><span class="punctuation">:</span> <span class="punctuation">[</span>...<span class="punctuation">]</span><span class="punctuation">,</span> <span class="attr">&quot;reasoning_effort&quot;</span><span class="punctuation">:</span> <span class="string">&quot;none&quot;</span><span class="punctuation">&#125;</span></span><br></pre></td></tr></table></figure>
+
+<p>实测效果（同一个编码问题）：</p>
+<table>
+<thead>
+<tr>
+<th>配置</th>
+<th>耗时</th>
+<th>输出 token</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>默认（思考开）</td>
+<td>35.6s</td>
+<td>316（含 883 字符推理）</td>
+</tr>
+<tr>
+<td><code>reasoning_effort: &quot;none&quot;</code></td>
+<td>21.4s</td>
+<td>187（零推理）</td>
+</tr>
+</tbody></table>
+<p>但每个客户端把这个字段送进请求体的路径不一样，这是最容易踩的坑：</p>
+<p><strong>curl 直连</strong>：直接生效，response 里不再有 reasoning 字段。</p>
+<p><strong>Hermes Agent</strong>：它的 custom provider 对 Ollama 端点有专门处理——当 reasoning 配置为关闭时会自动发 <code>reasoning_effort:&quot;none&quot;</code> + <code>extra_body.think:false</code>。所以只需要在 <code>config.yaml</code> 里给模型配 override：</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">agent:</span></span><br><span class="line">  <span class="attr">reasoning_overrides:</span></span><br><span class="line">    <span class="attr">qwen3.8-27b-gguf-iq4_nl:</span> <span class="string">none</span></span><br></pre></td></tr></table></figure>
+
+<p>注意：<strong>不能用 <code>hermes config set</code> 设置带点号的模型名</strong>——dotted key 会被拆成嵌套 dict（<code>qwen3: &#123;8-27b-gguf-iq4_nl: ...&#125;</code>），必须用 python 直接改 YAML。</p>
+<p><strong>pi coding agent</strong>：这是最隐蔽的坑。模型定义里有个 <code>reasoning: false</code> 字段，我一开始以为这就是关闭思考——<strong>错了，它只是 UI 标记，不会向服务端发任何字段</strong>，模型照常思考。日志里的指纹一目了然：</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">cmn  common_reaso: activated, budget=2147483647 tokens</span><br></pre></td></tr></table></figure>
+
+<p>正确的做法是在模型定义里加 <code>samplingParams</code>，pi 会把它合并进每个请求体：</p>
+<figure class="highlight typescript"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line">&#123;</span><br><span class="line">  <span class="attr">id</span>: <span class="string">&quot;qwen3.8-27b-gguf-iq4_nl&quot;</span>,</span><br><span class="line">  <span class="attr">reasoning</span>: <span class="literal">false</span>,</span><br><span class="line">  <span class="attr">samplingParams</span>: &#123; <span class="attr">reasoning_effort</span>: <span class="string">&quot;none&quot;</span> &#125;,  <span class="comment">// ← 关键</span></span><br><span class="line">  ...</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+
+<p>改完后同样的「Reply with exactly: PI-OK」测试，服务端日志不再出现 <code>activated</code>，响应从 39 token 掉到 6 token。</p>
+<p><strong>通用验证方法</strong>：不管什么客户端，看 Ollama 容器日志 <code>docker logs ... | grep common_reaso</code>——<code>activated</code> 消失即关闭成功。</p>
+<h2 id="3-客户端超时与上下文配置"><a href="#3-客户端超时与上下文配置" class="headerlink" title="3. 客户端超时与上下文配置"></a>3. 客户端超时与上下文配置</h2><p>8 tok&#x2F;s 的速度需要配套放宽超时，否则 Agent 框架默认超时会把正常的慢生成掐断：</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">providers.&lt;ollama&gt;:</span><br><span class="line">  request_timeout_seconds: 1800</span><br><span class="line">  stale_timeout_seconds: 900</span><br></pre></td></tr></table></figure>
+
+<p>上下文窗口方面，Ollama 的 <code>/v1/models</code> 接口不返回真实 context length（报的是运行时默认值），框架按它算会误判窗口过小。需要在框架的 context 缓存里手动写入模型真实上限（262144）。</p>
+<h1 id="三、验收：怎么证明「能正常干活了」"><a href="#三、验收：怎么证明「能正常干活了」" class="headerlink" title="三、验收：怎么证明「能正常干活了」"></a>三、验收：怎么证明「能正常干活了」</h1><p>调参只是手段，我用一个硬标准验收：<strong>让模型在 Agent 框架里自主开发一个 LocalSend 类应用</strong>（局域网文件互传：UDP 组播发现 + TCP JSON 握手 + 长度帧流式传输，纯标准库实现 + 完整测试 + README），然后由一个云端强模型（GLM-5.3）按 100 分制评审，≥95 分算通过。</p>
+<p>这套「评审-修复回炉循环」是整个实验里最有价值的部分：</p>
+<ol>
+<li>弱模型（本地 27B）自主完成项目初版</li>
+<li>强模型（云端 GLM-5.3）评审，输出精确到 <code>file:line</code> 的缺陷清单和分数</li>
+<li>把缺陷清单喂回<strong>同一个弱模型会话</strong>（<code>hermes --resume</code>），让它自己修</li>
+<li>修完再审，循环直到达标</li>
+</ol>
+<p>实际跑了四轮：</p>
+<table>
+<thead>
+<tr>
+<th>轮次</th>
+<th>分数</th>
+<th>主要缺陷</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>1</td>
+<td>82</td>
+<td>serve 模式的发现任务从未被调度（功能性 bug）、断连不清理半文件</td>
+</tr>
+<tr>
+<td>2</td>
+<td>92</td>
+<td>错误路径测试没测真实代码、死代码</td>
+</tr>
+<tr>
+<td>3</td>
+<td>94</td>
+<td>自定义端口时发现协议广播错误端口、连接失败裸 traceback</td>
+</tr>
+<tr>
+<td>4</td>
+<td><strong>98</strong></td>
+<td>只剩 cosmetic 级别</td>
+</tr>
+</tbody></table>
+<p>最终 14&#x2F;14 测试全绿，<strong>真实跨机传输验证</strong>：10MB 随机文件从另一台机器发过来，MD5 完全一致。整个过程（含四轮修复）约 4-6 小时，全程无人值守（哦不对，我盯了全程，但没写一行代码）。</p>
+<p>pi 框架侧用同样流程做了第二个项目（markdown 笔记 CLI），两轮 89→96 分，同样达标。</p>
+<p>几个实操层面的经验：</p>
+<ul>
+<li><strong>给弱模型的指令要带「效率规则」</strong>：明确要求「每个文件单独一次 write 工具调用」「不要在聊天里输出长篇规划」。否则它会把所有文件代码内联在一个回复里输出——一次生成 13K token，30 分钟就没了。</li>
+<li><strong>max-turns 给足</strong>（50+），这类模型经常需要多轮试探才能收敛到一个 bug 的根因（比如同 IP 多播回环覆盖 peer 表这种问题，它修了三轮才对）。</li>
+<li><strong>liveness watchdog 会误杀长调用</strong>：Agent 框架一般有「N 秒无进展就中断」的保护，8 tok&#x2F;s 的生成很容易触发。中断了 resume 会话接着跑就行，上下文都在。</li>
+<li><strong>评审提示词要固定 rubric</strong>（我用的 40&#x2F;25&#x2F;15&#x2F;10&#x2F;10 五项），并明确告诉评审「已修复的缺陷不许重复扣分」，否则分数不收敛。</li>
+</ul>
+<h1 id="四、这台设备现在的定位"><a href="#四、这台设备现在的定位" class="headerlink" title="四、这台设备现在的定位"></a>四、这台设备现在的定位</h1><p>调优完成后，这个本地 27B + Agent 组合的可用画像很清晰：</p>
+<p><strong>能干的</strong>：代码审计走读（262K 上下文一次吃几万行）、中小工具项目开发（800 行级，含测试）、日志巡检摘要、按模板生成配置、批量文档翻译。适合挂 cron 离线跑，白天看结果。</p>
+<p><strong>不能干的</strong>：长输出任务（几千 token 的生成以 8 tok&#x2F;s 计就是几分钟起步）、视觉类任务（纯文本模型）、需要深度推理的复杂架构决策（27B 上限，这次它对并发问题的直觉就不如强模型准）。</p>
+<p>一句话总结：<strong>边缘设备上的本地模型做 Agent，先把「思考失控、显存反复加载、超时误杀」这三个结构性问题解决掉，剩下的就是选对任务类型——量大不急、输出中等、文本为主。</strong></p>
+<h1 id="尾声"><a href="#尾声" class="headerlink" title="尾声"></a>尾声</h1><p>这次实验最有意思的发现是「评审-修复回炉循环」：强模型出精确缺陷清单、弱模型照单执行修复，两者配合的质量远超弱模型单打独斗。这个模式对所有「本地小模型 + 云端 API」混合部署的场景都适用——云端 API 只花在评审上（一次几分钱），重活累活全在本地。</p>
+<p>毕竟，让 27B 自己想明白怎么修一个 bug 很难，但让它照着一张写好 <code>file:line</code> 的清单改代码，它还是很称职的。</p>
+
+    </div>
+
+    
+    
+    
+
+    <footer class="post-footer">
+          <div class="reward-container">
+  <div>请我一杯咖啡吧！</div>
+  <button>
+    赞赏
+  </button>
+  <div class="post-reward">
+      <div>
+        <img src="/img/wepay.jpg" alt="ETY001 微信">
+        <span>微信</span>
+      </div>
+      <div>
+        <img src="/img/alipay.png" alt="ETY001 支付宝">
+        <span>支付宝</span>
+      </div>
+      <div>
+        <img src="/img/btc.png" alt="ETY001 比特币">
+        <span>比特币</span>
+      </div>
+
+  </div>
+</div>
+
+          
+
+<div class="post-copyright">
+<ul>
+  <li class="post-copyright-author">
+      <strong>原作者： </strong>ety001
+  </li>
+  <li class="post-copyright-link">
+      <strong>本文链接：</strong>
+      <a href="https://blog.akawa.ink/2026/09/06/tuning-local-27b-model-for-agent-frameworks.html" title="让本地 27B 模型在 Agent 框架里真正干活：一次完整调优实录">https://blog.akawa.ink/2026/09/06/tuning-local-27b-model-for-agent-frameworks.html</a>
+  </li>
+  <li class="post-copyright-license">
+      <strong>版权声明： </strong>本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" rel="noopener" target="_blank"><i class="fab fa-fw fa-creative-commons"></i>BY-NC-SA</a> 许可协议。转载请注明出处！
+  </li>
+</ul>
+</div>
+
+          <div class="post-tags">
+              <a href="/tags/%E7%BB%8F%E9%AA%8C/" rel="tag"># 经验</a>
+              <a href="/tags/AI/" rel="tag"># AI</a>
+              <a href="/tags/Ollama/" rel="tag"># Ollama</a>
+              <a href="/tags/%E6%80%A7%E8%83%BD%E8%B0%83%E4%BC%98/" rel="tag"># 性能调优</a>
+              <a href="/tags/LLM/" rel="tag"># LLM</a>
+              <a href="/tags/Agent/" rel="tag"># Agent</a>
+          </div>
+
+        
+
+          <div class="post-nav">
+            <div class="post-nav-item">
+                <a href="/2026/08/26/batcher-lock-contention.html" rel="prev" title="「越跑越慢」的 Go 服务：一次锁竞争事故的完整复盘">
+                  <i class="fa fa-angle-left"></i> 「越跑越慢」的 Go 服务：一次锁竞争事故的完整复盘
+                </a>
+            </div>
+            <div class="post-nav-item">
+                <a href="/2026/11/30/pi-session-inkling-2-mini-analysis.html" rel="next" title="用懒猫算力仓x2跑完 15.6 小时编码会话后，我把 4MB 日志拆了一遍">
+                  用懒猫算力仓x2跑完 15.6 小时编码会话后，我把 4MB 日志拆了一遍 <i class="fa fa-angle-right"></i>
+                </a>
+            </div>
+          </div>
+    </footer>
+  </article>
+</div>
+
+
+
+
+
+
+</div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+
+  <div class="copyright">
+    &copy; 2009 – 
+    <span itemprop="copyrightYear">2026</span>
+    <span class="with-love">
+      <i class="fa fa-heart"></i>
+    </span>
+    <span class="author" itemprop="copyrightHolder">ETY001</span>
+  </div>
+  <div class="powered-by">由 <a href="https://hexo.io/" rel="noopener" target="_blank">Hexo</a> & <a href="https://theme-next.js.org/pisces/" rel="noopener" target="_blank">NexT.Pisces</a> 强力驱动
+  </div>
+
+    </div>
+  </footer>
+
+  
+  <div class="toggle sidebar-toggle" role="button">
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+  </div>
+  <div class="back-to-top" role="button" aria-label="返回顶部">
+    <i class="fa fa-arrow-up fa-lg"></i>
+    <span>0%</span>
+  </div>
+  <div class="reading-progress-bar"></div>
+
+  <a href="https://github.com/ety001" class="github-corner" title="在 GitHub 上关注我" aria-label="在 GitHub 上关注我" rel="noopener" target="_blank"><svg width="80" height="80" viewBox="0 0 250 250" aria-hidden="true"><path d="M0,0 L115,115 L130,115 L142,142 L250,250 L250,0 Z"></path><path d="M128.3,109.0 C113.8,99.7 119.0,89.6 119.0,89.6 C122.0,82.7 120.5,78.6 120.5,78.6 C119.2,72.0 123.4,76.3 123.4,76.3 C127.3,80.9 125.5,87.3 125.5,87.3 C122.9,97.6 130.6,101.9 134.4,103.2" fill="currentColor" style="transform-origin: 130px 106px;" class="octo-arm"></path><path d="M115.0,115.0 C114.9,115.1 118.7,116.5 119.8,115.4 L133.7,101.6 C136.9,99.2 139.9,98.4 142.2,98.6 C133.8,88.0 127.5,74.4 143.8,58.0 C148.5,53.4 154.0,51.2 159.7,51.0 C160.3,49.4 163.2,43.6 171.4,40.1 C171.4,40.1 176.1,42.5 178.8,56.2 C183.1,58.6 187.2,61.8 190.9,65.4 C194.5,69.0 197.7,73.2 200.1,77.6 C213.8,80.2 216.3,84.9 216.3,84.9 C212.7,93.1 206.9,96.0 205.4,96.6 C205.1,102.4 203.0,107.8 198.3,112.5 C181.9,128.9 168.3,122.5 157.7,114.1 C157.9,116.9 156.7,120.9 152.7,124.9 L141.0,136.5 C139.8,137.7 141.6,141.9 141.8,141.8 Z" fill="currentColor" class="octo-body"></path></svg></a>
+
+<noscript>
+  <div class="noscript-warning">Theme NexT works best with JavaScript enabled</div>
+</noscript>
+
+</body>
+</html>

@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width">
+<meta name="theme-color" content="#222"><meta name="generator" content="Hexo 7.3.0">
+
+  <link rel="apple-touch-icon" sizes="180x180" href="/img/favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/img/favicon.ico">
+  <link rel="icon" type="image/png" sizes="16x16" href="/img/favicon.ico">
+  <link rel="mask-icon" href="/img/favicon.ico" color="#222">
+  <link rel="manifest" href="/site.webmanifest">
+
+<link rel="stylesheet" href="/css/main.css">
+
+
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/7.3.1/css/all.min.css" integrity="sha256-4Lad8m4ZWW1Lgb9+sMVLYEfnIh7BjV1NQMEe79Pviks=" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/animate.css/3.1.1/animate.min.css" integrity="sha256-PR7ttpcvz8qrF57fur/yAx1qXMFJeJFiA6pSzWi0OIE=" crossorigin="anonymous">
+
+<script class="next-config" data-name="main" type="application/json">{"hostname":"blog.akawa.ink","root":"/","images":"/images","scheme":"Pisces","darkmode":false,"version":"8.29.1","exturl":false,"sidebar":{"position":"left","width_expanded":320,"width_dual_column":240,"display":"post","padding":18,"offset":12},"hljswrap":true,"codeblock":{"theme":{"light":"default","dark":"stackoverflow-dark"},"prism":{"light":"prism","dark":"prism-dark"},"copy_button":{"enable":false,"style":null},"fold":{"enable":false,"height":500},"language":false},"bookmark":{"enable":false,"color":"#222","save":"auto"},"mediumzoom":false,"lazyload":false,"pangu":false,"comments":{"style":"tabs","active":null,"storage":true,"lazyload":false,"nav":null},"stickytabs":false,"motion":{"enable":true,"async":false,"duration":200,"transition":{"menu_item":"fadeInDown","post_block":"fadeIn","post_header":"fadeInDown","post_body":"fadeInDown","coll_header":"fadeInLeft","sidebar":"fadeInUp"}},"i18n":{"placeholder":"搜索...","empty":"没有找到任何搜索结果：${query}","hits_time":"找到 ${hits} 个搜索结果（用时 ${time} 毫秒）","hits":"找到 ${hits} 个搜索结果"},"path":"/search.xml","localsearch":{"enable":true,"top_n_per_article":1,"unescape":false,"preload":false,"trigger":"auto"}}</script><script src="/js/config.js" defer></script>
+
+    <meta name="description" content="背景Dell R730xd 上跑着 PVE（Proxmox VE），12 块物理盘挂在 PERC H730P Mini 硬件 RAID 卡下面。某天 Steem witness 节点开始极度不稳定，频繁出块失败，同时 SSH 到内网其他机器也变慢。 本文记录了从故障排查到磁盘迁移、再到 iDRAC 邮件告警配置的完整过程。 一、故障现象 witness 节点频繁 RCU stall，steemd">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PVE 宿主机磁盘故障排查与 iDRAC 邮件告警配置">
+<meta property="og:url" content="https://blog.akawa.ink/2026/07/14/pve-disk-failure-and-idrac-email-alert.html">
+<meta property="og:site_name" content="Akawa">
+<meta property="og:description" content="背景Dell R730xd 上跑着 PVE（Proxmox VE），12 块物理盘挂在 PERC H730P Mini 硬件 RAID 卡下面。某天 Steem witness 节点开始极度不稳定，频繁出块失败，同时 SSH 到内网其他机器也变慢。 本文记录了从故障排查到磁盘迁移、再到 iDRAC 邮件告警配置的完整过程。 一、故障现象 witness 节点频繁 RCU stall，steemd">
+<meta property="og:locale" content="zh_CN">
+<meta property="article:published_time" content="2026-07-14T13:00:00.000Z">
+<meta property="article:modified_time" content="2026-07-14T12:35:05.000Z">
+<meta property="article:author" content="ETY001">
+<meta property="article:tag" content="Server&amp;OS">
+<meta property="article:tag" content="硬件">
+<meta property="article:tag" content="PVE">
+<meta property="article:tag" content="Dell">
+<meta name="twitter:card" content="summary">
+
+
+<link rel="canonical" href="https://blog.akawa.ink/2026/07/14/pve-disk-failure-and-idrac-email-alert.html">
+
+
+<script class="next-config" data-name="page" type="application/json">{"sidebar":"","isHome":false,"isPost":true,"lang":"zh-CN","comments":true,"permalink":"https://blog.akawa.ink/2026/07/14/pve-disk-failure-and-idrac-email-alert.html","path":"2026/07/14/pve-disk-failure-and-idrac-email-alert.html","title":"PVE 宿主机磁盘故障排查与 iDRAC 邮件告警配置"}</script>
+
+<script class="next-config" data-name="calendar" type="application/json">""</script>
+<title>PVE 宿主机磁盘故障排查与 iDRAC 邮件告警配置 | Akawa</title>
+  
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-60YZJHHP9K"></script>
+  <script class="next-config" data-name="google_analytics" type="application/json">{"tracking_id":"G-60YZJHHP9K","only_pageview":false,"measure_protocol_api_secret":null}</script>
+  <script src="/js/third-party/analytics/google-analytics.js" defer></script>
+
+
+
+
+
+
+
+
+  
+<script src="/js/utils.js" defer></script><script src="/js/motion.js" defer></script><script src="/js/sidebar.js" defer></script><script src="/js/next-boot.js" defer></script>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/hexo-generator-searchdb/1.5.0/search.js" integrity="sha256-xFC6PJ82SL9b3WkGjFavNiA9gm5z6UBxWPiu4CYjptg=" crossorigin="anonymous" defer></script>
+<script src="/js/third-party/search/local-search.js" defer></script>
+
+
+
+
+
+
+
+  
+
+
+
+
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7536831447654223" crossorigin="anonymous"></script>
+  <noscript>
+    <link rel="stylesheet" href="/css/noscript.css">
+  </noscript>
+<link rel="alternate" href="/atom.xml" title="Akawa" type="application/atom+xml">
+</head>
+
+<body itemscope itemtype="http://schema.org/WebPage" class="use-motion">
+  <div class="headband"></div>
+
+  <main class="main">
+    <div class="column">
+      <header class="header" itemscope itemtype="http://schema.org/WPHeader"><div class="site-brand-container">
+  <div class="site-nav-search popup-trigger" aria-label="搜索" role="button">
+      <i class="fa fa-search fa-fw fa-lg"></i>
+  </div>
+
+  <div class="site-meta">
+
+    <a href="/" class="brand" rel="start">
+      <i class="logo-line"></i>
+      <p class="site-title">Akawa</p>
+      <i class="logo-line"></i>
+    </a>
+      <p class="site-subtitle" itemprop="description">ETY001的博客</p>
+  </div>
+
+  <div class="site-nav-toggle" aria-label="切换导航栏" role="button">
+      <i class="fa fa-ellipsis fa-fw fa-lg"></i>
+  </div>
+</div>
+
+
+
+<nav class="site-nav">
+  <ul class="main-menu menu"><li class="menu-item menu-item-首页"><a href="/" rel="section"><i class="fa fa-home fa-fw"></i>首页</a></li><li class="menu-item menu-item-生活"><a href="/life" rel="section"><i class="fa fa-bicycle fa-fw"></i>生活</a></li><li class="menu-item menu-item-关于"><a href="/about/" rel="section"><i class="fa fa-user fa-fw"></i>关于</a></li><li class="menu-item menu-item-dm实验室"><a href="/lab/" rel="section"><i class="fa fa-gear fa-fw"></i>DM实验室</a></li><li class="menu-item menu-item-捐助"><a href="/donate/" rel="section"><i class="fa fa-star fa-fw"></i>捐助</a></li><li class="menu-item menu-item-categories"><a href="/categories/" rel="section"><i class="fa fa-th fa-fw"></i>分类</a></li><li class="menu-item menu-item-标签云"><a href="/tags/" rel="section"><i class="fa fa-tags fa-fw"></i>标签云</a></li><li class="menu-item menu-item-归档"><a href="/archives/" rel="section"><i class="fa fa-archive fa-fw"></i>归档</a></li><li class="menu-item menu-item-友链"><a href="/friendsblog/" rel="section"><i class="fa fa-link fa-fw"></i>友链</a></li>
+      <li class="menu-item menu-item-search">
+        <a role="button" class="popup-trigger"><i class="fa fa-search fa-fw"></i>搜索
+        </a>
+      </li>
+  </ul>
+</nav>
+
+
+
+  
+  <template id="search-popup-template"><div class="search-pop-overlay">
+    <div class="popup search-popup">
+      <div class="search-header">
+        <span class="search-icon">
+          <i class="fa fa-search"></i>
+        </span>
+        <div class="search-input-container">
+          <input autocomplete="off" autocapitalize="off" maxlength="80"
+                placeholder="搜索..." spellcheck="false"
+                type="search" class="search-input">
+        </div>
+        <span class="popup-btn-close" role="button">
+          <i class="fa fa-times-circle"></i>
+        </span>
+      </div>
+      <div class="search-result-container">
+        <div class="search-result-icon">
+          <i class="fa fa-spinner fa-pulse fa-5x"></i>
+        </div>
+      </div>
+    </div>
+  </div></template>
+
+</header>
+        
+  
+  <aside class="sidebar">
+
+    <div class="sidebar-inner sidebar-nav-active sidebar-toc-active">
+      <ul class="sidebar-nav">
+        <li class="sidebar-nav-toc">
+          文章目录
+        </li>
+        <li class="sidebar-nav-overview">
+          站点概览
+        </li>
+      </ul>
+
+      <div class="sidebar-panel-container">
+        <!--noindex-->
+        <div class="post-toc-wrap sidebar-panel">
+            <div class="post-toc animated"><ol class="nav"><li class="nav-item nav-level-2"><a class="nav-link" href="#%E8%83%8C%E6%99%AF"><span class="nav-number">1.</span> <span class="nav-text">背景</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E4%B8%80%E3%80%81%E6%95%85%E9%9A%9C%E7%8E%B0%E8%B1%A1"><span class="nav-number">2.</span> <span class="nav-text">一、故障现象</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E4%BA%8C%E3%80%81%E6%8E%92%E6%9F%A5%E8%BF%87%E7%A8%8B"><span class="nav-number">3.</span> <span class="nav-text">二、排查过程</span></a><ol class="nav-child"><li class="nav-item nav-level-3"><a class="nav-link" href="#2-1-%E5%AE%9A%E4%BD%8D%E6%95%85%E9%9A%9C%E7%9B%98"><span class="nav-number">3.1.</span> <span class="nav-text">2.1 定位故障盘</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#2-2-%E6%A0%B9%E5%9B%A0%E5%88%86%E6%9E%90"><span class="nav-number">3.2.</span> <span class="nav-text">2.2 根因分析</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#2-3-%E7%A1%AC%E4%BB%B6-RAID-%E5%8D%A1%E4%B8%8B%E7%9A%84%E7%A3%81%E7%9B%98%E7%9B%91%E6%8E%A7"><span class="nav-number">3.3.</span> <span class="nav-text">2.3 硬件 RAID 卡下的磁盘监控</span></a></li></ol></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E4%B8%89%E3%80%81%E7%A3%81%E7%9B%98%E8%BF%81%E7%A7%BB"><span class="nav-number">4.</span> <span class="nav-text">三、磁盘迁移</span></a><ol class="nav-child"><li class="nav-item nav-level-3"><a class="nav-link" href="#3-1-%E5%88%9B%E5%BB%BA%E6%96%B0%E7%9B%98"><span class="nav-number">4.1.</span> <span class="nav-text">3.1 创建新盘</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#3-2-%E6%95%B0%E6%8D%AE%E8%BF%81%E7%A7%BB"><span class="nav-number">4.2.</span> <span class="nav-text">3.2 数据迁移</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#3-3-%E7%A7%BB%E9%99%A4%E6%95%85%E9%9A%9C%E7%9B%98%E9%85%8D%E7%BD%AE"><span class="nav-number">4.3.</span> <span class="nav-text">3.3 移除故障盘配置</span></a></li></ol></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E5%9B%9B%E3%80%81smartd-%E9%85%8D%E7%BD%AE"><span class="nav-number">5.</span> <span class="nav-text">四、smartd 配置</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E4%BA%94%E3%80%81%E7%A3%81%E7%9B%98%E5%81%A5%E5%BA%B7%E5%B7%A1%E6%A3%80%E8%84%9A%E6%9C%AC"><span class="nav-number">6.</span> <span class="nav-text">五、磁盘健康巡检脚本</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E5%85%AD%E3%80%81iDRAC-%E9%82%AE%E4%BB%B6%E5%91%8A%E8%AD%A6%E9%85%8D%E7%BD%AE"><span class="nav-number">7.</span> <span class="nav-text">六、iDRAC 邮件告警配置</span></a><ol class="nav-child"><li class="nav-item nav-level-3"><a class="nav-link" href="#6-1-%E7%BD%91%E7%BB%9C%E5%B1%82%E9%97%AE%E9%A2%98%E6%8E%92%E6%9F%A5"><span class="nav-number">7.1.</span> <span class="nav-text">6.1 网络层问题排查</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#6-2-TLS-%E8%AF%81%E4%B9%A6%E9%97%AE%E9%A2%98"><span class="nav-number">7.2.</span> <span class="nav-text">6.2 TLS 证书问题</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#6-3-%E8%A7%A3%E5%86%B3%E6%96%B9%E6%A1%88%EF%BC%9APostfix-%E5%8F%8C%E8%AF%81%E4%B9%A6"><span class="nav-number">7.3.</span> <span class="nav-text">6.3 解决方案：Postfix 双证书</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#6-4-%E9%AA%8C%E8%AF%81"><span class="nav-number">7.4.</span> <span class="nav-text">6.4 验证</span></a></li></ol></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E4%B8%83%E3%80%81%E7%BB%8F%E9%AA%8C%E6%80%BB%E7%BB%93"><span class="nav-number">8.</span> <span class="nav-text">七、经验总结</span></a></li></ol></div>
+        </div>
+        <!--/noindex-->
+
+        <div class="site-overview-wrap sidebar-panel">
+          <div class="site-author animated" itemprop="author" itemscope itemtype="http://schema.org/Person">
+    <img class="site-author-image" itemprop="image" alt="ETY001"
+      src="/img/logo.jpg">
+  <p class="site-author-name" itemprop="name">ETY001</p>
+  <div class="site-description" itemprop="description">ETY001的博客</div>
+</div>
+<div class="site-state-wrap animated">
+  <nav class="site-state">
+      <div class="site-state-item site-state-posts">
+        <a href="/archives/">
+          <span class="site-state-item-count">492</span>
+          <span class="site-state-item-name">日志</span>
+        </a>
+      </div>
+      <div class="site-state-item site-state-tags">
+          <a href="/tags/">
+        <span class="site-state-item-count">87</span>
+        <span class="site-state-item-name">标签</span></a>
+      </div>
+  </nav>
+</div>
+  <div class="links-of-author animated">
+      <span class="links-of-author-item">
+        <a href="https://github.com/ety001" title="GitHub → https:&#x2F;&#x2F;github.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="github fa-fw"></i>GitHub</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="mailto:work@akawa.ink" title="E-Mail → mailto:work@akawa.ink" rel="noopener me" target="_blank"><i class="envelope fa-fw"></i>E-Mail</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="https://weibo.com/ety001" title="Weibo → https:&#x2F;&#x2F;weibo.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="weibo fa-fw"></i>Weibo</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="https://twitter.com/ety001" title="Twitter → https:&#x2F;&#x2F;twitter.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="twitter fa-fw"></i>Twitter</a>
+      </span>
+  </div>
+
+        </div>
+      </div>
+    </div>
+
+    
+  </aside>
+
+
+    </div>
+
+    <div class="main-inner post posts-expand">
+
+
+  
+
+
+<div class="post-block">
+  
+  
+
+  <article itemscope itemtype="http://schema.org/Article" class="post-content" lang="zh-CN">
+    <link itemprop="mainEntityOfPage" href="https://blog.akawa.ink/2026/07/14/pve-disk-failure-and-idrac-email-alert.html">
+
+    <span hidden itemprop="author" itemscope itemtype="http://schema.org/Person">
+      <meta itemprop="image" content="/img/logo.jpg">
+      <meta itemprop="name" content="ETY001">
+    </span>
+
+    <span hidden itemprop="publisher" itemscope itemtype="http://schema.org/Organization">
+      <meta itemprop="name" content="Akawa">
+      <meta itemprop="description" content="ETY001的博客">
+    </span>
+
+    <span hidden itemprop="post" itemscope itemtype="http://schema.org/CreativeWork">
+      <meta itemprop="name" content="PVE 宿主机磁盘故障排查与 iDRAC 邮件告警配置 | Akawa">
+      <meta itemprop="description" content="">
+    </span>
+      <header class="post-header">
+        <h1 class="post-title" itemprop="name headline">
+          PVE 宿主机磁盘故障排查与 iDRAC 邮件告警配置
+        </h1>
+
+        <div class="post-meta-container">
+          <div class="post-meta">
+    <span class="post-meta-item">
+      <span class="post-meta-item-icon">
+        <i class="far fa-calendar"></i>
+      </span>
+      <span class="post-meta-item-text">发表于</span>
+
+      <time title="创建时间：2026-07-14 21:00:00" itemprop="dateCreated datePublished" datetime="2026-07-14T21:00:00+08:00">2026-07-14</time>
+    </span>
+
+  
+</div>
+
+        </div>
+      </header>
+
+    
+    
+    
+    <div class="post-body" itemprop="articleBody"><h2 id="背景"><a href="#背景" class="headerlink" title="背景"></a>背景</h2><p>Dell R730xd 上跑着 PVE（Proxmox VE），12 块物理盘挂在 PERC H730P Mini 硬件 RAID 卡下面。某天 Steem witness 节点开始极度不稳定，频繁出块失败，同时 SSH 到内网其他机器也变慢。</p>
+<p>本文记录了从故障排查到磁盘迁移、再到 iDRAC 邮件告警配置的完整过程。</p>
+<h2 id="一、故障现象"><a href="#一、故障现象" class="headerlink" title="一、故障现象"></a>一、故障现象</h2><ul>
+<li>witness 节点频繁 RCU stall，steemd 进程周期性冻结</li>
+<li>区块同步出现 90+ 秒的 Block Time Offset</li>
+<li>532 次 unlinkable_block &#x2F; fork 事件</li>
+<li>从其他网段 SSH 到 PVE 内网机器明显变慢</li>
+</ul>
+<h2 id="二、排查过程"><a href="#二、排查过程" class="headerlink" title="二、排查过程"></a>二、排查过程</h2><h3 id="2-1-定位故障盘"><a href="#2-1-定位故障盘" class="headerlink" title="2.1 定位故障盘"></a>2.1 定位故障盘</h3><p>PVE 宿主机 <code>dmesg</code> 中发现大量 I&#x2F;O 错误：</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">sd 0:0:9:0: [sdb] tag#518 FAILED Result: hostbyte=DID_ERROR driverbyte=DRIVER_OK cmd_age=170s</span><br><span class="line">I/O error, dev sdb, sector XXXXXXXXXX op 0x0:(READ) flags 0x80700 phys_seg 64 prio class 0</span><br></pre></td></tr></table></figure>
+
+<p><code>cmd_age</code> 最长达到 170 秒，意味着一个 I&#x2F;O 请求卡了将近 3 分钟。</p>
+<p>SMART 检查发现这块 Seagate ST6000NM0115 (6TB) 已经严重损坏：</p>
+<table>
+<thead>
+<tr>
+<th>SMART 属性</th>
+<th>值</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Reallocated_Sector_Ct</td>
+<td>38000+</td>
+<td>重映射扇区数万</td>
+</tr>
+<tr>
+<td>Reported_Uncorrect</td>
+<td>180+</td>
+<td>不可纠正错误</td>
+</tr>
+<tr>
+<td>Seek_Error_Rate</td>
+<td>数十亿</td>
+<td>磁头寻道异常</td>
+</tr>
+<tr>
+<td>G-Sense_Error_Rate</td>
+<td>10 万+</td>
+<td>物理冲击记录</td>
+</tr>
+<tr>
+<td>通电时间</td>
+<td>42000+ 小时</td>
+<td>约 5 年</td>
+</tr>
+</tbody></table>
+<h3 id="2-2-根因分析"><a href="#2-2-根因分析" class="headerlink" title="2.2 根因分析"></a>2.2 根因分析</h3><p>关键发现：<strong>sdb 每次 I&#x2F;O 错误卡住时，PVE 宿主机内核 I&#x2F;O 子系统全局阻塞，所有 VM 跟着冻结。</strong></p>
+<p>虽然 sdb 只挂在一个 VM 上作为数据盘，但内核处理 I&#x2F;O 错误时是全局阻塞的，导致：</p>
+<ul>
+<li>witness VM 内核触发 RCU soft lockup</li>
+<li>steemd 停摆，收到的区块 Block Time Offset 飙到 90+ 秒</li>
+<li>分叉和 unlinkable block 大量出现</li>
+</ul>
+<p>witness VM 的 RCU stall 时间和 sdb 的 I&#x2F;O 错误时间完全吻合。</p>
+<h3 id="2-3-硬件-RAID-卡下的磁盘监控"><a href="#2-3-硬件-RAID-卡下的磁盘监控" class="headerlink" title="2.3 硬件 RAID 卡下的磁盘监控"></a>2.3 硬件 RAID 卡下的磁盘监控</h3><p>PVE 是 Dell R730xd，12 块物理盘在 PERC H730P Mini 硬件 RAID 卡后面。OS 看到的 <code>/dev/sdX</code> 大多是 RAID 逻辑卷，不是物理盘。</p>
+<p><strong>smartmontools 可以穿透硬件 RAID 卡</strong>，使用 <code>-d megaraid,N</code> 参数直接读取每块物理盘的 SMART 数据：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 查看 RAID 卡后面的物理盘</span></span><br><span class="line">smartctl -a -d megaraid,9 /dev/sdc</span><br><span class="line"></span><br><span class="line"><span class="comment"># 物理盘列表（megaraid,0 ~ megaraid,11）</span></span><br><span class="line"><span class="keyword">for</span> i <span class="keyword">in</span> $(<span class="built_in">seq</span> 0 11); <span class="keyword">do</span></span><br><span class="line">    <span class="built_in">echo</span> <span class="string">&quot;=== megaraid,<span class="variable">$i</span> ===&quot;</span></span><br><span class="line">    smartctl -i -d megaraid,<span class="variable">$i</span> /dev/sdc 2&gt;&amp;1 | grep -E <span class="string">&quot;Device Model|Serial|Capacity&quot;</span></span><br><span class="line"><span class="keyword">done</span></span><br></pre></td></tr></table></figure>
+
+<p>12 块物理盘的映射关系：</p>
+<table>
+<thead>
+<tr>
+<th>megaraid</th>
+<th>型号</th>
+<th>容量</th>
+<th>RAID 卷</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>0-5</td>
+<td>ST4000NM 系列</td>
+<td>4TB ×6</td>
+<td>RAID-10</td>
+<td>VM 数据存储</td>
+</tr>
+<tr>
+<td>6-7</td>
+<td>SSD ×2</td>
+<td>2TB ×2</td>
+<td>RAID-0</td>
+<td>VM SSD 存储</td>
+</tr>
+<tr>
+<td>8</td>
+<td>WDC WD20EARS</td>
+<td>2TB</td>
+<td>JBOD</td>
+<td>VM 数据盘</td>
+</tr>
+<tr>
+<td>9</td>
+<td>ST6000NM0115</td>
+<td>6TB</td>
+<td>JBOD</td>
+<td>备份盘（故障盘）</td>
+</tr>
+<tr>
+<td>10-11</td>
+<td>ST1000DM010</td>
+<td>1TB ×2</td>
+<td>RAID-1</td>
+<td>系统盘</td>
+</tr>
+</tbody></table>
+<h2 id="三、磁盘迁移"><a href="#三、磁盘迁移" class="headerlink" title="三、磁盘迁移"></a>三、磁盘迁移</h2><h3 id="3-1-创建新盘"><a href="#3-1-创建新盘" class="headerlink" title="3.1 创建新盘"></a>3.1 创建新盘</h3><p>在健康的 RAID-10 存储上创建一块 4T 虚拟磁盘替代故障盘：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># &lt;storage&gt; 替换为你的健康存储池名称</span></span><br><span class="line"><span class="comment"># &lt;vmid&gt; 替换为你的 VM ID</span></span><br><span class="line">fallocate -l 4096G /mnt/pve/&lt;storage&gt;/images/&lt;vmid&gt;/vm-&lt;vmid&gt;-disk-N.raw</span><br><span class="line">qm <span class="built_in">set</span> &lt;vmid&gt; --scsi3 &lt;storage&gt;:&lt;vmid&gt;/vm-&lt;vmid&gt;-disk-N.raw,cache=writeback,size=4T</span><br></pre></td></tr></table></figure>
+
+<h3 id="3-2-数据迁移"><a href="#3-2-数据迁移" class="headerlink" title="3.2 数据迁移"></a>3.2 数据迁移</h3><p>通过 qemu-nbd 在 PVE 宿主机上直接操作两块虚拟磁盘：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 挂载旧盘和新盘</span></span><br><span class="line">qemu-nbd -c /dev/nbd1 -f raw /mnt/pve/&lt;old_storage&gt;/images/&lt;vmid&gt;/vm-&lt;vmid&gt;-disk-0.raw</span><br><span class="line">qemu-nbd -c /dev/nbd2 -f raw /mnt/pve/&lt;new_storage&gt;/images/&lt;vmid&gt;/vm-&lt;vmid&gt;-disk-N.raw</span><br><span class="line"></span><br><span class="line">mount -o ro /dev/nbd1 /mnt/tmp</span><br><span class="line">mount /dev/nbd2 /mnt/newbackup</span><br><span class="line"></span><br><span class="line"><span class="comment"># rsync 迁移</span></span><br><span class="line">rsync -aHAXx --info=progress2 /mnt/tmp/ /mnt/newbackup/</span><br><span class="line"></span><br><span class="line"><span class="comment"># 清理</span></span><br><span class="line">umount /mnt/tmp /mnt/newbackup</span><br><span class="line">qemu-nbd --disconnect /dev/nbd1</span><br><span class="line">qemu-nbd --disconnect /dev/nbd2</span><br></pre></td></tr></table></figure>
+
+<h3 id="3-3-移除故障盘配置"><a href="#3-3-移除故障盘配置" class="headerlink" title="3.3 移除故障盘配置"></a>3.3 移除故障盘配置</h3><figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 从 VM 配置移除旧盘</span></span><br><span class="line">qm <span class="built_in">set</span> &lt;vmid&gt; --delete scsi1</span><br><span class="line"></span><br><span class="line"><span class="comment"># 从 PVE 存储配置移除旧存储池</span></span><br><span class="line">pvesm remove &lt;old_storage_name&gt;</span><br></pre></td></tr></table></figure>
+
+<h2 id="四、smartd-配置"><a href="#四、smartd-配置" class="headerlink" title="四、smartd 配置"></a>四、smartd 配置</h2><p>默认的 <code>DEVICESCAN</code> 只能扫描到 JBOD 直通的盘，RAID 卡后面的 10 块物理盘完全没监控到。</p>
+<p>替换 <code>/etc/smartd.conf</code>，显式列出所有 12 块物理盘：</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br></pre></td><td class="code"><pre><span class="line"># RAID-10 卷后面的物理盘</span><br><span class="line">/dev/sdc -d megaraid,0 -a -H -l error -l selftest -C 197 -U 198 -W 4,45,55 -m root</span><br><span class="line">/dev/sdc -d megaraid,1 -a -H -l error -l selftest -C 197 -U 198 -W 4,45,55 -m root</span><br><span class="line"># ...（0-5 共 6 块）</span><br><span class="line"></span><br><span class="line"># SSD RAID-0 卷后面的物理盘</span><br><span class="line">/dev/sdc -d megaraid,6 -a -H -l error -l selftest -m root</span><br><span class="line">/dev/sdc -d megaraid,7 -a -H -l error -l selftest -m root</span><br><span class="line"></span><br><span class="line"># JBOD 直通盘</span><br><span class="line">/dev/sda -a -H -l error -l selftest -C 197 -U 198 -W 4,45,55 -m root</span><br><span class="line">/dev/sdb -a -H -l error -l selftest -C 197 -U 198 -W 4,45,55 -m root</span><br><span class="line"></span><br><span class="line"># RAID-1 系统盘后面的物理盘</span><br><span class="line">/dev/sdc -d megaraid,10 -a -H -l error -l selftest -C 197 -U 198 -W 4,45,55 -m root</span><br><span class="line">/dev/sdc -d megaraid,11 -a -H -l error -l selftest -C 197 -U 198 -W 4,45,55 -m root</span><br></pre></td></tr></table></figure>
+
+<h2 id="五、磁盘健康巡检脚本"><a href="#五、磁盘健康巡检脚本" class="headerlink" title="五、磁盘健康巡检脚本"></a>五、磁盘健康巡检脚本</h2><p>写了一个 cron 脚本每 4 小时巡检一次，检测到 SMART 异常时通过 Telegram 通知。</p>
+<p>脚本的关键点：</p>
+<ol>
+<li><strong>使用 smartctl 绝对路径</strong>：cron 环境下 PATH 可能不包含 <code>/usr/sbin</code></li>
+<li><strong>timeout 包裹 smartctl</strong>：坏盘的 SMART 查询可能卡住</li>
+<li><strong>检测关键指标</strong>：Reallocated_Sector_Ct、Current_Pending_Sector、Offline_Uncorrectable、Reported_Uncorrect</li>
+<li><strong>Telegram 通知走 HTTP 代理</strong>：国内服务器直连不了 Telegram API</li>
+</ol>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br></pre></td><td class="code"><pre><span class="line"><span class="meta">#!/bin/bash</span></span><br><span class="line"><span class="built_in">source</span> &lt;你的环境变量文件路径&gt;</span><br><span class="line"></span><br><span class="line"><span class="built_in">export</span> PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin</span><br><span class="line">SMARTCTL=/usr/sbin/smartctl</span><br><span class="line">PROXY=<span class="string">&quot;http://&lt;你的代理地址&gt;:&lt;端口&gt;&quot;</span></span><br><span class="line"></span><br><span class="line"><span class="function"><span class="title">check_disk</span></span>() &#123;</span><br><span class="line">    <span class="built_in">local</span> label=<span class="string">&quot;<span class="variable">$1</span>&quot;</span> dev=<span class="string">&quot;<span class="variable">$2</span>&quot;</span> opt=<span class="string">&quot;<span class="variable">$3</span>&quot;</span></span><br><span class="line">    <span class="built_in">local</span> result</span><br><span class="line">    result=$(<span class="built_in">timeout</span> 15 <span class="variable">$SMARTCTL</span> -H <span class="variable">$opt</span> <span class="variable">$dev</span> 2&gt;&amp;1)</span><br><span class="line">    <span class="keyword">if</span> ! <span class="built_in">echo</span> <span class="string">&quot;<span class="variable">$result</span>&quot;</span> | grep -q <span class="string">&quot;PASSED&quot;</span>; <span class="keyword">then</span></span><br><span class="line">        ALERT=<span class="string">&quot;<span class="variable">$&#123;ALERT&#125;</span>⚠️ <span class="variable">$&#123;label&#125;</span>: SMART FAILED\n&quot;</span></span><br><span class="line">    <span class="keyword">fi</span></span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="comment"># ...检查所有 12 块盘...</span></span><br></pre></td></tr></table></figure>
+
+<p>crontab 配置：</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">0 */4 * * * &lt;脚本路径&gt;/disk-health-check.sh &gt; /dev/null 2&gt;&amp;1</span><br></pre></td></tr></table></figure>
+
+<h2 id="六、iDRAC-邮件告警配置"><a href="#六、iDRAC-邮件告警配置" class="headerlink" title="六、iDRAC 邮件告警配置"></a>六、iDRAC 邮件告警配置</h2><h3 id="6-1-网络层问题排查"><a href="#6-1-网络层问题排查" class="headerlink" title="6.1 网络层问题排查"></a>6.1 网络层问题排查</h3><p>iDRAC 配置 SMTP 发送测试邮件一直报 <code>RAC0225：发送测试邮件失败</code>。通过在路由器上用 tcpdump 抓包定位：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 在 OpenWrt 路由器上抓 iDRAC 的 SMTP 流量</span></span><br><span class="line"><span class="comment"># &lt;idrac_ip&gt; 替换为你的 iDRAC IP</span></span><br><span class="line">tcpdump -i br-lan host &lt;idrac_ip&gt; and port 25 -n -A -s 0</span><br></pre></td></tr></table></figure>
+
+<p>抓到了 iDRAC 到邮件服务器的完整 SMTP 交互：</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line">iDRAC: EHLO &lt;mail_domain&gt;</span><br><span class="line">Server: 250-STARTTLS, 250-AUTH PLAIN LOGIN ...</span><br><span class="line">iDRAC: STARTTLS</span><br><span class="line">Server: 220 Ready to start TLS</span><br><span class="line">iDRAC: &lt;TLS ClientHello&gt;</span><br><span class="line">Server: &lt;7 bytes&gt; → FIN 断开</span><br></pre></td></tr></table></figure>
+
+<h3 id="6-2-TLS-证书问题"><a href="#6-2-TLS-证书问题" class="headerlink" title="6.2 TLS 证书问题"></a>6.2 TLS 证书问题</h3><p><strong>根因：邮件服务器只有 ECC (ECDSA) 证书，iDRAC 的 TLS 客户端不支持。</strong></p>
+<p>iDRAC 强制要求 STARTTLS，但 Dell iDRAC 的 TLS 实现比较老，只支持 RSA 证书。TLS 握手时服务器只有 ECC 证书，无法完成 RSA 密钥交换，握手失败。</p>
+<h3 id="6-3-解决方案：Postfix-双证书"><a href="#6-3-解决方案：Postfix-双证书" class="headerlink" title="6.3 解决方案：Postfix 双证书"></a>6.3 解决方案：Postfix 双证书</h3><p>Postfix 3.4+ 支持 <code>smtpd_tls_chain_files</code>，可以同时配置 RSA + ECC 证书，TLS 握手时根据客户端 ClientHello 自动选择。</p>
+<p>在 <a href="!--swig%EF%BF%BC13--">快速搭建一个SMTP邮件服务</a> 中部署的 postfix 基础上：</p>
+<p><strong>1. 用 acme.sh 签一张 RSA 证书（已有 ECC 证书保留）：</strong></p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># &lt;domain&gt; 替换为你的域名</span></span><br><span class="line">~/.acme.sh/acme.sh --issue --dns dns_cf -d &lt;domain&gt; --keylength 2048 --server letsencrypt</span><br></pre></td></tr></table></figure>
+
+<p><strong>2. 安装 RSA 证书到 TLS 目录：</strong></p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">cp</span> ~/.acme.sh/&lt;domain&gt;/&lt;domain&gt;.key /etc/postfix_conf/tls/&lt;domain&gt;.rsa.key</span><br><span class="line"><span class="built_in">cp</span> ~/.acme.sh/&lt;domain&gt;/fullchain.cer /etc/postfix_conf/tls/&lt;domain&gt;.rsa.crt</span><br><span class="line"><span class="built_in">chmod</span> 400 /etc/postfix_conf/tls/&lt;domain&gt;.rsa.*</span><br></pre></td></tr></table></figure>
+
+<p><strong>3. 配置 Postfix 双证书：</strong></p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 用 smtpd_tls_chain_files 替代单独的 cert/key 配置</span></span><br><span class="line"><span class="comment"># &lt;domain&gt; 替换为你的域名</span></span><br><span class="line">postconf -e <span class="string">&quot;smtpd_tls_chain_files = /etc/postfix/tls/&lt;domain&gt;.key /etc/postfix/tls/&lt;domain&gt;.crt /etc/postfix/tls/&lt;domain&gt;.rsa.key /etc/postfix/tls/&lt;domain&gt;.rsa.crt&quot;</span></span><br><span class="line">postconf -e <span class="string">&quot;smtpd_tls_cert_file =&quot;</span></span><br><span class="line">postconf -e <span class="string">&quot;smtpd_tls_key_file =&quot;</span></span><br><span class="line"><span class="comment"># 出站邮件同样配置</span></span><br><span class="line">postconf -e <span class="string">&quot;smtp_tls_chain_files = /etc/postfix/tls/&lt;domain&gt;.key /etc/postfix/tls/&lt;domain&gt;.crt /etc/postfix/tls/&lt;domain&gt;.rsa.key /etc/postfix/tls/&lt;domain&gt;.rsa.crt&quot;</span></span><br><span class="line">postconf -e <span class="string">&quot;smtp_tls_cert_file =&quot;</span></span><br><span class="line">postconf -e <span class="string">&quot;smtp_tls_key_file =&quot;</span></span><br><span class="line"></span><br><span class="line">postfix reload</span><br></pre></td></tr></table></figure>
+
+<p><strong>4. iDRAC 面板 SMTP 配置：</strong></p>
+<ul>
+<li>SMTP 服务器：邮件服务器 IP</li>
+<li>端口：25</li>
+<li>启用 SMTP 认证</li>
+<li>用户名&#x2F;密码：见 SASL 配置</li>
+</ul>
+<h3 id="6-4-验证"><a href="#6-4-验证" class="headerlink" title="6.4 验证"></a>6.4 验证</h3><p>配置完成后，从 iDRAC 面板发送测试邮件成功。</p>
+<h2 id="七、经验总结"><a href="#七、经验总结" class="headerlink" title="七、经验总结"></a>七、经验总结</h2><ol>
+<li><strong>硬件 RAID 卡不是 SMART 监控的黑洞</strong>：<code>smartctl -d megaraid,N</code> 可以穿透 RAID 卡读取物理盘 SMART 数据</li>
+<li><strong>一块坏盘可以拖垮整个宿主机</strong>：内核 I&#x2F;O 子系统全局阻塞，所有 VM 跟着冻结，不要误以为是单个 VM 的问题</li>
+<li><strong>cron 环境的 PATH 陷阱</strong>：cron 的默认 PATH 可能不包含 <code>/usr/sbin</code>，脚本中必须用绝对路径或显式 export PATH</li>
+<li><strong>ECC 证书兼容性</strong>：老设备（iDRAC、旧客户端）可能不支持 ECDSA 证书，配置双证书（RSA + ECC）是最通用的方案</li>
+<li><strong>tcpdump 是排查 SMTP 问题的利器</strong>：当应用层日志不可见时，在网络层抓包能看到完整的 SMTP 交互过程</li>
+</ol>
+
+    </div>
+
+    
+    
+    
+
+    <footer class="post-footer">
+          <div class="reward-container">
+  <div>请我一杯咖啡吧！</div>
+  <button>
+    赞赏
+  </button>
+  <div class="post-reward">
+      <div>
+        <img src="/img/wepay.jpg" alt="ETY001 微信">
+        <span>微信</span>
+      </div>
+      <div>
+        <img src="/img/alipay.png" alt="ETY001 支付宝">
+        <span>支付宝</span>
+      </div>
+      <div>
+        <img src="/img/btc.png" alt="ETY001 比特币">
+        <span>比特币</span>
+      </div>
+
+  </div>
+</div>
+
+          
+
+<div class="post-copyright">
+<ul>
+  <li class="post-copyright-author">
+      <strong>原作者： </strong>ety001
+  </li>
+  <li class="post-copyright-link">
+      <strong>本文链接：</strong>
+      <a href="https://blog.akawa.ink/2026/07/14/pve-disk-failure-and-idrac-email-alert.html" title="PVE 宿主机磁盘故障排查与 iDRAC 邮件告警配置">https://blog.akawa.ink/2026/07/14/pve-disk-failure-and-idrac-email-alert.html</a>
+  </li>
+  <li class="post-copyright-license">
+      <strong>版权声明： </strong>本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" rel="noopener" target="_blank"><i class="fab fa-fw fa-creative-commons"></i>BY-NC-SA</a> 许可协议。转载请注明出处！
+  </li>
+</ul>
+</div>
+
+          <div class="post-tags">
+              <a href="/tags/Server-OS/" rel="tag"># Server&OS</a>
+              <a href="/tags/%E7%A1%AC%E4%BB%B6/" rel="tag"># 硬件</a>
+              <a href="/tags/PVE/" rel="tag"># PVE</a>
+              <a href="/tags/Dell/" rel="tag"># Dell</a>
+          </div>
+
+        
+
+          <div class="post-nav">
+            <div class="post-nav-item">
+                <a href="/2026/07/05/fix-linux-keyboard-repeat-usb-audio-hid.html" rel="prev" title="解决 Linux 键盘长按不连发：USB 音频设备的 HID 干扰">
+                  <i class="fa fa-angle-left"></i> 解决 Linux 键盘长按不连发：USB 音频设备的 HID 干扰
+                </a>
+            </div>
+            <div class="post-nav-item">
+                <a href="/2026/08/15/ollama-yarn-context-extension.html" rel="next" title="Ollama 模型上下文扩展实战：把 Qwen3.8-27B 从 256K 扩到 1M">
+                  Ollama 模型上下文扩展实战：把 Qwen3.8-27B 从 256K 扩到 1M <i class="fa fa-angle-right"></i>
+                </a>
+            </div>
+          </div>
+    </footer>
+  </article>
+</div>
+
+
+
+
+
+
+</div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+
+  <div class="copyright">
+    &copy; 2009 – 
+    <span itemprop="copyrightYear">2026</span>
+    <span class="with-love">
+      <i class="fa fa-heart"></i>
+    </span>
+    <span class="author" itemprop="copyrightHolder">ETY001</span>
+  </div>
+  <div class="powered-by">由 <a href="https://hexo.io/" rel="noopener" target="_blank">Hexo</a> & <a href="https://theme-next.js.org/pisces/" rel="noopener" target="_blank">NexT.Pisces</a> 强力驱动
+  </div>
+
+    </div>
+  </footer>
+
+  
+  <div class="toggle sidebar-toggle" role="button">
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+  </div>
+  <div class="back-to-top" role="button" aria-label="返回顶部">
+    <i class="fa fa-arrow-up fa-lg"></i>
+    <span>0%</span>
+  </div>
+  <div class="reading-progress-bar"></div>
+
+  <a href="https://github.com/ety001" class="github-corner" title="在 GitHub 上关注我" aria-label="在 GitHub 上关注我" rel="noopener" target="_blank"><svg width="80" height="80" viewBox="0 0 250 250" aria-hidden="true"><path d="M0,0 L115,115 L130,115 L142,142 L250,250 L250,0 Z"></path><path d="M128.3,109.0 C113.8,99.7 119.0,89.6 119.0,89.6 C122.0,82.7 120.5,78.6 120.5,78.6 C119.2,72.0 123.4,76.3 123.4,76.3 C127.3,80.9 125.5,87.3 125.5,87.3 C122.9,97.6 130.6,101.9 134.4,103.2" fill="currentColor" style="transform-origin: 130px 106px;" class="octo-arm"></path><path d="M115.0,115.0 C114.9,115.1 118.7,116.5 119.8,115.4 L133.7,101.6 C136.9,99.2 139.9,98.4 142.2,98.6 C133.8,88.0 127.5,74.4 143.8,58.0 C148.5,53.4 154.0,51.2 159.7,51.0 C160.3,49.4 163.2,43.6 171.4,40.1 C171.4,40.1 176.1,42.5 178.8,56.2 C183.1,58.6 187.2,61.8 190.9,65.4 C194.5,69.0 197.7,73.2 200.1,77.6 C213.8,80.2 216.3,84.9 216.3,84.9 C212.7,93.1 206.9,96.0 205.4,96.6 C205.1,102.4 203.0,107.8 198.3,112.5 C181.9,128.9 168.3,122.5 157.7,114.1 C157.9,116.9 156.7,120.9 152.7,124.9 L141.0,136.5 C139.8,137.7 141.6,141.9 141.8,141.8 Z" fill="currentColor" class="octo-body"></path></svg></a>
+
+<noscript>
+  <div class="noscript-warning">Theme NexT works best with JavaScript enabled</div>
+</noscript>
+
+</body>
+</html>

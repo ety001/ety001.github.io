@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width">
+<meta name="theme-color" content="#222"><meta name="generator" content="Hexo 7.3.0">
+
+  <link rel="apple-touch-icon" sizes="180x180" href="/img/favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/img/favicon.ico">
+  <link rel="icon" type="image/png" sizes="16x16" href="/img/favicon.ico">
+  <link rel="mask-icon" href="/img/favicon.ico" color="#222">
+  <link rel="manifest" href="/site.webmanifest">
+
+<link rel="stylesheet" href="/css/main.css">
+
+
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/7.3.1/css/all.min.css" integrity="sha256-4Lad8m4ZWW1Lgb9+sMVLYEfnIh7BjV1NQMEe79Pviks=" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/animate.css/3.1.1/animate.min.css" integrity="sha256-PR7ttpcvz8qrF57fur/yAx1qXMFJeJFiA6pSzWi0OIE=" crossorigin="anonymous">
+
+<script class="next-config" data-name="main" type="application/json">{"hostname":"blog.akawa.ink","root":"/","images":"/images","scheme":"Pisces","darkmode":false,"version":"8.29.1","exturl":false,"sidebar":{"position":"left","width_expanded":320,"width_dual_column":240,"display":"post","padding":18,"offset":12},"hljswrap":true,"codeblock":{"theme":{"light":"default","dark":"stackoverflow-dark"},"prism":{"light":"prism","dark":"prism-dark"},"copy_button":{"enable":false,"style":null},"fold":{"enable":false,"height":500},"language":false},"bookmark":{"enable":false,"color":"#222","save":"auto"},"mediumzoom":false,"lazyload":false,"pangu":false,"comments":{"style":"tabs","active":null,"storage":true,"lazyload":false,"nav":null},"stickytabs":false,"motion":{"enable":true,"async":false,"duration":200,"transition":{"menu_item":"fadeInDown","post_block":"fadeIn","post_header":"fadeInDown","post_body":"fadeInDown","coll_header":"fadeInLeft","sidebar":"fadeInUp"}},"i18n":{"placeholder":"搜索...","empty":"没有找到任何搜索结果：${query}","hits_time":"找到 ${hits} 个搜索结果（用时 ${time} 毫秒）","hits":"找到 ${hits} 个搜索结果"},"path":"/search.xml","localsearch":{"enable":true,"top_n_per_article":1,"unescape":false,"preload":false,"trigger":"auto"}}</script><script src="/js/config.js" defer></script>
+
+    <meta name="description" content="引子最近做一个区块链数据回放（replay）任务：把历史区块数据灌进 Mongo，中间层是一个 Go 写的 ingest 服务（下文简称 batcher）。任务刚启动时跑得飞快，但吞吐一路下滑，25 个小时只前进了 9 个百分点，最终定位到一个非常典型的 Go 并发问题——持锁的 O(N) 全表扫描 + 只增不删的 map。 这篇文章包含完整的事故时间线、一套可复用的诊断方法论，以及从零讲起的锁知">
+<meta property="og:type" content="article">
+<meta property="og:title" content="「越跑越慢」的 Go 服务：一次锁竞争事故的完整复盘">
+<meta property="og:url" content="https://blog.akawa.ink/2026/08/26/batcher-lock-contention.html">
+<meta property="og:site_name" content="Akawa">
+<meta property="og:description" content="引子最近做一个区块链数据回放（replay）任务：把历史区块数据灌进 Mongo，中间层是一个 Go 写的 ingest 服务（下文简称 batcher）。任务刚启动时跑得飞快，但吞吐一路下滑，25 个小时只前进了 9 个百分点，最终定位到一个非常典型的 Go 并发问题——持锁的 O(N) 全表扫描 + 只增不删的 map。 这篇文章包含完整的事故时间线、一套可复用的诊断方法论，以及从零讲起的锁知">
+<meta property="og:locale" content="zh_CN">
+<meta property="article:published_time" content="2026-08-26T12:00:00.000Z">
+<meta property="article:modified_time" content="2026-08-25T17:38:29.000Z">
+<meta property="article:author" content="ETY001">
+<meta property="article:tag" content="经验">
+<meta property="article:tag" content="Docker">
+<meta property="article:tag" content="Go">
+<meta property="article:tag" content="并发">
+<meta property="article:tag" content="性能调优">
+<meta name="twitter:card" content="summary">
+
+
+<link rel="canonical" href="https://blog.akawa.ink/2026/08/26/batcher-lock-contention.html">
+
+
+<script class="next-config" data-name="page" type="application/json">{"sidebar":"","isHome":false,"isPost":true,"lang":"zh-CN","comments":true,"permalink":"https://blog.akawa.ink/2026/08/26/batcher-lock-contention.html","path":"2026/08/26/batcher-lock-contention.html","title":"「越跑越慢」的 Go 服务：一次锁竞争事故的完整复盘"}</script>
+
+<script class="next-config" data-name="calendar" type="application/json">""</script>
+<title>「越跑越慢」的 Go 服务：一次锁竞争事故的完整复盘 | Akawa</title>
+  
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-60YZJHHP9K"></script>
+  <script class="next-config" data-name="google_analytics" type="application/json">{"tracking_id":"G-60YZJHHP9K","only_pageview":false,"measure_protocol_api_secret":null}</script>
+  <script src="/js/third-party/analytics/google-analytics.js" defer></script>
+
+
+
+
+
+
+
+
+  
+<script src="/js/utils.js" defer></script><script src="/js/motion.js" defer></script><script src="/js/sidebar.js" defer></script><script src="/js/next-boot.js" defer></script>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/hexo-generator-searchdb/1.5.0/search.js" integrity="sha256-xFC6PJ82SL9b3WkGjFavNiA9gm5z6UBxWPiu4CYjptg=" crossorigin="anonymous" defer></script>
+<script src="/js/third-party/search/local-search.js" defer></script>
+
+
+
+
+
+
+
+  
+
+
+
+
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7536831447654223" crossorigin="anonymous"></script>
+  <noscript>
+    <link rel="stylesheet" href="/css/noscript.css">
+  </noscript>
+<link rel="alternate" href="/atom.xml" title="Akawa" type="application/atom+xml">
+</head>
+
+<body itemscope itemtype="http://schema.org/WebPage" class="use-motion">
+  <div class="headband"></div>
+
+  <main class="main">
+    <div class="column">
+      <header class="header" itemscope itemtype="http://schema.org/WPHeader"><div class="site-brand-container">
+  <div class="site-nav-search popup-trigger" aria-label="搜索" role="button">
+      <i class="fa fa-search fa-fw fa-lg"></i>
+  </div>
+
+  <div class="site-meta">
+
+    <a href="/" class="brand" rel="start">
+      <i class="logo-line"></i>
+      <p class="site-title">Akawa</p>
+      <i class="logo-line"></i>
+    </a>
+      <p class="site-subtitle" itemprop="description">ETY001的博客</p>
+  </div>
+
+  <div class="site-nav-toggle" aria-label="切换导航栏" role="button">
+      <i class="fa fa-ellipsis fa-fw fa-lg"></i>
+  </div>
+</div>
+
+
+
+<nav class="site-nav">
+  <ul class="main-menu menu"><li class="menu-item menu-item-首页"><a href="/" rel="section"><i class="fa fa-home fa-fw"></i>首页</a></li><li class="menu-item menu-item-生活"><a href="/life" rel="section"><i class="fa fa-bicycle fa-fw"></i>生活</a></li><li class="menu-item menu-item-关于"><a href="/about/" rel="section"><i class="fa fa-user fa-fw"></i>关于</a></li><li class="menu-item menu-item-dm实验室"><a href="/lab/" rel="section"><i class="fa fa-gear fa-fw"></i>DM实验室</a></li><li class="menu-item menu-item-捐助"><a href="/donate/" rel="section"><i class="fa fa-star fa-fw"></i>捐助</a></li><li class="menu-item menu-item-categories"><a href="/categories/" rel="section"><i class="fa fa-th fa-fw"></i>分类</a></li><li class="menu-item menu-item-标签云"><a href="/tags/" rel="section"><i class="fa fa-tags fa-fw"></i>标签云</a></li><li class="menu-item menu-item-归档"><a href="/archives/" rel="section"><i class="fa fa-archive fa-fw"></i>归档</a></li><li class="menu-item menu-item-友链"><a href="/friendsblog/" rel="section"><i class="fa fa-link fa-fw"></i>友链</a></li>
+      <li class="menu-item menu-item-search">
+        <a role="button" class="popup-trigger"><i class="fa fa-search fa-fw"></i>搜索
+        </a>
+      </li>
+  </ul>
+</nav>
+
+
+
+  
+  <template id="search-popup-template"><div class="search-pop-overlay">
+    <div class="popup search-popup">
+      <div class="search-header">
+        <span class="search-icon">
+          <i class="fa fa-search"></i>
+        </span>
+        <div class="search-input-container">
+          <input autocomplete="off" autocapitalize="off" maxlength="80"
+                placeholder="搜索..." spellcheck="false"
+                type="search" class="search-input">
+        </div>
+        <span class="popup-btn-close" role="button">
+          <i class="fa fa-times-circle"></i>
+        </span>
+      </div>
+      <div class="search-result-container">
+        <div class="search-result-icon">
+          <i class="fa fa-spinner fa-pulse fa-5x"></i>
+        </div>
+      </div>
+    </div>
+  </div></template>
+
+</header>
+        
+  
+  <aside class="sidebar">
+
+    <div class="sidebar-inner sidebar-nav-active sidebar-toc-active">
+      <ul class="sidebar-nav">
+        <li class="sidebar-nav-toc">
+          文章目录
+        </li>
+        <li class="sidebar-nav-overview">
+          站点概览
+        </li>
+      </ul>
+
+      <div class="sidebar-panel-container">
+        <!--noindex-->
+        <div class="post-toc-wrap sidebar-panel">
+            <div class="post-toc animated"><ol class="nav"><li class="nav-item nav-level-1"><a class="nav-link" href="#%E5%BC%95%E5%AD%90"><span class="nav-number">1.</span> <span class="nav-text">引子</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E4%BA%8B%E6%95%85%E6%97%B6%E9%97%B4%E7%BA%BF"><span class="nav-number">2.</span> <span class="nav-text">事故时间线</span></a><ol class="nav-child"><li class="nav-item nav-level-2"><a class="nav-link" href="#%E7%AC%AC%E4%B8%80%E5%A4%A9%EF%BC%9A%E5%90%AF%E5%8A%A8%E4%B8%8E%E4%B8%80%E6%AC%A1%E3%80%8C%E6%B2%BB%E6%84%88%E3%80%8D%E7%9A%84%E5%81%87%E8%B1%A1"><span class="nav-number">2.1.</span> <span class="nav-text">第一天：启动与一次「治愈」的假象</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E7%AC%AC%E4%BA%8C%E5%A4%A9%EF%BC%9A%E5%A4%8D%E5%8F%91%E4%B8%8E%E7%9C%9F%E7%9B%B8"><span class="nav-number">2.2.</span> <span class="nav-text">第二天：复发与真相</span></a></li></ol></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E5%9C%B0%E5%9F%BA%E6%A6%82%E5%BF%B5%EF%BC%9A%E9%94%81%E3%80%81%E8%87%AA%E6%97%8B%E4%B8%8E-futex"><span class="nav-number">3.</span> <span class="nav-text">地基概念：锁、自旋与 futex</span></a><ol class="nav-child"><li class="nav-item nav-level-2"><a class="nav-link" href="#%E4%B8%BA%E4%BB%80%E4%B9%88%E9%9C%80%E8%A6%81%E9%94%81"><span class="nav-number">3.1.</span> <span class="nav-text">为什么需要锁</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E8%AF%BB%E5%86%99%E9%94%81-sync-RWMutex%EF%BC%88%E5%9B%BE%E4%B9%A6%E9%A6%86%E9%98%85%E8%A7%88%E5%AE%A4%E6%A8%A1%E5%9E%8B%EF%BC%89"><span class="nav-number">3.2.</span> <span class="nav-text">读写锁 sync.RWMutex（图书馆阅览室模型）</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E8%87%AA%E6%97%8B%EF%BC%88spin%EF%BC%89"><span class="nav-number">3.3.</span> <span class="nav-text">自旋（spin）</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#futex"><span class="nav-number">3.4.</span> <span class="nav-text">futex</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#O-N"><span class="nav-number">3.5.</span> <span class="nav-text">O(N)</span></a></li></ol></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E5%8E%9F%E5%A7%8B%E8%AE%BE%E8%AE%A1%E8%A7%A3%E5%89%96%EF%BC%9A%E6%AF%8F%E5%9D%97%E9%83%BD%E5%90%88%E7%90%86%EF%BC%8C%E5%90%88%E8%B5%B7%E6%9D%A5%E6%98%AF%E7%82%B8%E5%BC%B9"><span class="nav-number">4.</span> <span class="nav-text">原始设计解剖：每块都合理，合起来是炸弹</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E8%AF%8A%E6%96%AD%E6%96%B9%E6%B3%95%E8%AE%BA%EF%BC%9A%E6%AF%8F%E4%B8%80%E6%AD%A5%E9%83%BD%E5%8F%AF%E4%BB%A5%E5%A4%8D%E7%94%A8"><span class="nav-number">5.</span> <span class="nav-text">诊断方法论：每一步都可以复用</span></a><ol class="nav-child"><li class="nav-item nav-level-2"><a class="nav-link" href="#1-%E9%87%8F%E5%8C%96%E7%97%87%E7%8A%B6"><span class="nav-number">5.1.</span> <span class="nav-text">1. 量化症状</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#2-%E4%B8%89%E5%B1%82-CPU-%E5%BF%AB%E7%85%A7%E2%80%94%E2%80%94%E3%80%8C%E8%B0%81%E5%9C%A8%E5%BF%99%E3%80%8D%E6%AF%94%E3%80%8C%E8%B0%81%E6%85%A2%E3%80%8D%E6%9B%B4%E6%9C%89%E6%8C%87%E5%90%91%E6%80%A7"><span class="nav-number">5.2.</span> <span class="nav-text">2. 三层 CPU 快照——「谁在忙」比「谁慢」更有指向性</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#3-%E7%94%A8%E5%AF%B9%E7%AB%AF%E6%8C%87%E6%A0%87%E8%BF%9E%E7%8E%AF%E8%AF%81%E4%BC%AA"><span class="nav-number">5.3.</span> <span class="nav-text">3. 用对端指标连环证伪</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#4-procfs-%E5%B0%B8%E6%A3%80%EF%BC%88%E6%B2%A1%E6%9C%89-pprof-%E6%97%B6%E7%9A%84%E6%A0%B8%E6%AD%A6%E5%99%A8%EF%BC%89"><span class="nav-number">5.4.</span> <span class="nav-text">4. procfs 尸检（没有 pprof 时的核武器）</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#5-%E5%B8%A6%E7%94%BB%E5%83%8F%E5%9B%9E%E4%BB%A3%E7%A0%81%EF%BC%8C%E4%B8%80%E5%87%BB%E5%AE%9A%E4%BD%8D"><span class="nav-number">5.5.</span> <span class="nav-text">5. 带画像回代码，一击定位</span></a></li></ol></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E6%89%8B%E6%9C%AF%EF%BC%9A%E4%B8%A4%E6%9D%A1%E9%93%81%E5%BE%8B%E4%B8%8E%E5%B9%B6%E5%8F%91%E5%AE%89%E5%85%A8%E8%AE%BA%E8%AF%81"><span class="nav-number">6.</span> <span class="nav-text">手术：两条铁律与并发安全论证</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E9%80%9A%E7%94%A8%E5%BF%83%E6%B3%95%EF%BC%88%E5%B8%A6%E8%B5%B0%E8%BF%99%E5%9B%9B%E6%9D%A1%EF%BC%89"><span class="nav-number">7.</span> <span class="nav-text">通用心法（带走这四条）</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E9%99%84%EF%BC%9A%E6%B6%89%E5%8F%8A%E7%9A%84%E5%91%BD%E4%BB%A4%E9%80%9F%E6%9F%A5"><span class="nav-number">8.</span> <span class="nav-text">附：涉及的命令速查</span></a></li></ol></div>
+        </div>
+        <!--/noindex-->
+
+        <div class="site-overview-wrap sidebar-panel">
+          <div class="site-author animated" itemprop="author" itemscope itemtype="http://schema.org/Person">
+    <img class="site-author-image" itemprop="image" alt="ETY001"
+      src="/img/logo.jpg">
+  <p class="site-author-name" itemprop="name">ETY001</p>
+  <div class="site-description" itemprop="description">ETY001的博客</div>
+</div>
+<div class="site-state-wrap animated">
+  <nav class="site-state">
+      <div class="site-state-item site-state-posts">
+        <a href="/archives/">
+          <span class="site-state-item-count">492</span>
+          <span class="site-state-item-name">日志</span>
+        </a>
+      </div>
+      <div class="site-state-item site-state-tags">
+          <a href="/tags/">
+        <span class="site-state-item-count">87</span>
+        <span class="site-state-item-name">标签</span></a>
+      </div>
+  </nav>
+</div>
+  <div class="links-of-author animated">
+      <span class="links-of-author-item">
+        <a href="https://github.com/ety001" title="GitHub → https:&#x2F;&#x2F;github.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="github fa-fw"></i>GitHub</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="mailto:work@akawa.ink" title="E-Mail → mailto:work@akawa.ink" rel="noopener me" target="_blank"><i class="envelope fa-fw"></i>E-Mail</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="https://weibo.com/ety001" title="Weibo → https:&#x2F;&#x2F;weibo.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="weibo fa-fw"></i>Weibo</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="https://twitter.com/ety001" title="Twitter → https:&#x2F;&#x2F;twitter.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="twitter fa-fw"></i>Twitter</a>
+      </span>
+  </div>
+
+        </div>
+      </div>
+    </div>
+
+    
+  </aside>
+
+
+    </div>
+
+    <div class="main-inner post posts-expand">
+
+
+  
+
+
+<div class="post-block">
+  
+  
+
+  <article itemscope itemtype="http://schema.org/Article" class="post-content" lang="zh-CN">
+    <link itemprop="mainEntityOfPage" href="https://blog.akawa.ink/2026/08/26/batcher-lock-contention.html">
+
+    <span hidden itemprop="author" itemscope itemtype="http://schema.org/Person">
+      <meta itemprop="image" content="/img/logo.jpg">
+      <meta itemprop="name" content="ETY001">
+    </span>
+
+    <span hidden itemprop="publisher" itemscope itemtype="http://schema.org/Organization">
+      <meta itemprop="name" content="Akawa">
+      <meta itemprop="description" content="ETY001的博客">
+    </span>
+
+    <span hidden itemprop="post" itemscope itemtype="http://schema.org/CreativeWork">
+      <meta itemprop="name" content="「越跑越慢」的 Go 服务：一次锁竞争事故的完整复盘 | Akawa">
+      <meta itemprop="description" content="">
+    </span>
+      <header class="post-header">
+        <h1 class="post-title" itemprop="name headline">
+          「越跑越慢」的 Go 服务：一次锁竞争事故的完整复盘
+        </h1>
+
+        <div class="post-meta-container">
+          <div class="post-meta">
+    <span class="post-meta-item">
+      <span class="post-meta-item-icon">
+        <i class="far fa-calendar"></i>
+      </span>
+      <span class="post-meta-item-text">发表于</span>
+
+      <time title="创建时间：2026-08-26 20:00:00" itemprop="dateCreated datePublished" datetime="2026-08-26T20:00:00+08:00">2026-08-26</time>
+    </span>
+
+  
+</div>
+
+        </div>
+      </header>
+
+    
+    
+    
+    <div class="post-body" itemprop="articleBody"><h1 id="引子"><a href="#引子" class="headerlink" title="引子"></a>引子</h1><p>最近做一个区块链数据回放（replay）任务：把历史区块数据灌进 Mongo，中间层是一个 Go 写的 ingest 服务（下文简称 batcher）。任务刚启动时跑得飞快，但吞吐一路下滑，25 个小时只前进了 9 个百分点，最终定位到一个非常典型的 Go 并发问题——<strong>持锁的 O(N) 全表扫描 + 只增不删的 map</strong>。</p>
+<p>这篇文章包含完整的事故时间线、一套可复用的诊断方法论，以及从零讲起的锁知识，希望对遇到同类问题的朋友有帮助。</p>
+<h1 id="事故时间线"><a href="#事故时间线" class="headerlink" title="事故时间线"></a>事故时间线</h1><h2 id="第一天：启动与一次「治愈」的假象"><a href="#第一天：启动与一次「治愈」的假象" class="headerlink" title="第一天：启动与一次「治愈」的假象"></a>第一天：启动与一次「治愈」的假象</h2><table>
+<thead>
+<tr>
+<th>时间</th>
+<th>事件</th>
+<th>关键数据</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>08-24 01:01</td>
+<td>2000 万块 replay 启动，监控脚本上线</td>
+<td>早期区块处理极快</td>
+</tr>
+<tr>
+<td>08-24 01:01~02:41</td>
+<td>2% → 10%（40 万 → 200 万块）。前 193 万块是幂等覆盖旧数据，Mongo 计数不变</td>
+<td>Mongo ops 恒为 135 万</td>
+</tr>
+<tr>
+<td>08-24 02:41 → 08-25 03:32</td>
+<td><strong>爬行期</strong>：10% → 19.5%（25 小时只走了 190 万块 ≈ 21 块&#x2F;秒）</td>
+<td>吞吐 ~50 ops&#x2F;s</td>
+</tr>
+<tr>
+<td>08-25 ~04:00</td>
+<td>第一轮诊断启动</td>
+<td>生产者 CPU 0.02%、batcher 146%、Mongo 7.6%；Mongo 单次批量写仅 21ms；生产者持续报 <code>Ingest queue full</code></td>
+</tr>
+<tr>
+<td>08-25 ~05:38</td>
+<td>第一次处置：旧镜像打 rollback 标签 → 用当前代码重建 → 热替换容器</td>
+<td>—</td>
+</tr>
+<tr>
+<td>08-25 05:38~05:50</td>
+<td>「痊愈」：12 分钟 9011 批 ≈ <strong>1250 ops&#x2F;s</strong>，batcher CPU 49%，生产者 100%</td>
+<td>当时误判为「旧镜像 CPU 空转」，还写进了周报</td>
+</tr>
+<tr>
+<td>08-25 白天</td>
+<td>按新速度估算 ETA ~1.5 天，继续监控</td>
+<td>—</td>
+</tr>
+</tbody></table>
+<h2 id="第二天：复发与真相"><a href="#第二天：复发与真相" class="headerlink" title="第二天：复发与真相"></a>第二天：复发与真相</h2><table>
+<thead>
+<tr>
+<th>时间</th>
+<th>事件</th>
+<th>关键数据</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>08-25 17:12</td>
+<td>再次查进度 → 发现<strong>复发</strong>：吞吐掉回 630 批&#x2F;10min ≈ <strong>105 ops&#x2F;s</strong>，queue full 持续</td>
+<td>总 ops 2077 万 &#x2F; 11.1GB，进度 30.5%（610 万块）</td>
+</tr>
+<tr>
+<td>08-25 17:12~17:20</td>
+<td>第二轮诊断：三个假设连环证伪 + procfs 尸检 + 代码定位（见下文）</td>
+<td>7 个线程各累计 15~48 分钟 utime，全部停在 <code>futex_do_wait</code>；<code>grep delete(</code> <strong>零结果</strong></td>
+</tr>
+<tr>
+<td>08-25 ~17:22</td>
+<td>修复上线：分支 <code>fix/batcher-pending-blocks-leak</code> → build&#x2F;test 通过 → <code>--force-recreate</code> 热替换</td>
+<td>1 个文件 +31&#x2F;-34</td>
+</tr>
+<tr>
+<td>08-25 17:33</td>
+<td>首验（10 分钟窗口）：8385 批 ≈ <strong>1400 ops&#x2F;s</strong>，queue full <strong>0</strong>，服务内存 <strong>18.2MiB</strong>（原来 450MB+），batcher CPU 22%，生产者 101%</td>
+<td>—</td>
+</tr>
+<tr>
+<td>08-25 ~17:45</td>
+<td>PR #51 提交、确认、合并</td>
+<td>—</td>
+</tr>
+<tr>
+<td>08-26 00:09</td>
+<td><strong>长期验证通过</strong>：修复 6.5 小时后仍 <strong>1430 ops&#x2F;s</strong>（bug 版在同等时长内已劣化到两位数）；replay 推进到 **53%**（1060 万块 &#x2F; 5294 万 ops）</td>
+<td>—</td>
+</tr>
+</tbody></table>
+<blockquote>
+<p>关键认知转折：第一天的「换镜像提速 25 倍」其实是<strong>重启清空了 map</strong> 的假象。<br>劣化速率 ∝ 已见块数（N），与进程年龄、镜像新旧无关——第二天它按同样的曲线再次趴下，<br>才把怀疑对象从「二进制」纠正为「代码」。</p>
+</blockquote>
+<h1 id="地基概念：锁、自旋与-futex"><a href="#地基概念：锁、自旋与-futex" class="headerlink" title="地基概念：锁、自旋与 futex"></a>地基概念：锁、自旋与 futex</h1><h2 id="为什么需要锁"><a href="#为什么需要锁" class="headerlink" title="为什么需要锁"></a>为什么需要锁</h2><p>batcher 是 Go 程序：每个 HTTP 请求一个 goroutine（轻量线程），外加定时器 goroutine，它们并发读写同一份内存。Go 的 map 不允许并发读写混用，轻则数据错乱，重则进程崩溃，所以需要锁。</p>
+<h2 id="读写锁-sync-RWMutex（图书馆阅览室模型）"><a href="#读写锁-sync-RWMutex（图书馆阅览室模型）" class="headerlink" title="读写锁 sync.RWMutex（图书馆阅览室模型）"></a>读写锁 sync.RWMutex（图书馆阅览室模型）</h2><ul>
+<li><code>RLock</code>（读锁）&#x3D; 进来看书，多人可以同时在场；</li>
+<li><code>Lock</code>（写锁）&#x3D; 搬桌子改结构，必须清场独占。</li>
+<li>规矩：读读兼容 &#x2F; 读写互斥 &#x2F; 写写互斥。</li>
+</ul>
+<h2 id="自旋（spin）"><a href="#自旋（spin）" class="headerlink" title="自旋（spin）"></a>自旋（spin）</h2><p>goroutine 抢不到锁时，Go 运行时先「原地转圈」重试若干轮再睡觉。竞争越激烈、临界区越长，越多 goroutine 空转烧 CPU——<strong>没干活，电费照付</strong>。本次事故中 124%~146% 的 CPU 大部分是这个。</p>
+<h2 id="futex"><a href="#futex" class="headerlink" title="futex"></a>futex</h2><p>Linux 上锁的实现原语。线程停在 <code>futex_do_wait</code> &#x3D; 此刻正在等一把锁。utime（用户态 CPU 时间）很高 + 此刻停在 futex 等待 &#x3D; 历史上大量自旋，现在在排队。</p>
+<h2 id="O-N"><a href="#O-N" class="headerlink" title="O(N)"></a>O(N)</h2><p>操作成本随数据量 N 线性增长。<strong>锁内 O(N) 操作是性能事故的经典配方。</strong></p>
+<h1 id="原始设计解剖：每块都合理，合起来是炸弹"><a href="#原始设计解剖：每块都合理，合起来是炸弹" class="headerlink" title="原始设计解剖：每块都合理，合起来是炸弹"></a>原始设计解剖：每块都合理，合起来是炸弹</h1><figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">type</span> Batcher <span class="keyword">struct</span> &#123;</span><br><span class="line">    blocks          <span class="keyword">map</span>[<span class="type">uint32</span>]*blockInfo  <span class="comment">// 见过的【所有】块的信息</span></span><br><span class="line">    blocksMu        sync.RWMutex</span><br><span class="line">    blocksWritten   <span class="keyword">map</span>[<span class="type">uint32</span>]<span class="type">bool</span>        <span class="comment">// 已写入 Mongo 的标记</span></span><br><span class="line">    blocksWrittenMu sync.RWMutex</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+
+<p>三个部件，单看都有道理：</p>
+<ol>
+<li><code>AddBlockInfo</code> — 每个操作到达时登记块信息（写锁），设计正确；</li>
+<li><code>flushBatch</code> — 批量落库时查出涉及的块连带写入，并在 <code>blocksWritten</code> 打勾，设计正确；</li>
+<li><code>flushUnwrittenBlocks</code> — 定时器每 tick 扫一遍 <code>blocks</code>，把没打勾的（空块）补写；<strong>意图善良，实现有毒</strong>：</li>
+</ol>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line">b.blocksMu.RLock()        <span class="comment">// ← 读锁，整个扫描期间持有</span></span><br><span class="line">b.blocksWrittenMu.RLock() <span class="comment">// ← 第二把读锁</span></span><br><span class="line"><span class="keyword">for</span> blockNum, blockInfo := <span class="keyword">range</span> b.blocks &#123;   <span class="comment">// O(N) 全表扫描</span></span><br><span class="line">    <span class="keyword">if</span> !b.blocksWritten[blockNum] &#123; ... &#125;      <span class="comment">// 每条再查一次另一个 map</span></span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+
+<p>问题不在任何单个部件，而在缺了第四个部件——<strong>销毁</strong>。内存数据应有完整生命周期：出生（登记）→ 使用（落库）→ 死亡（删除）。这份代码只有前两步：</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">grep -n &quot;delete(&quot; batcher.go    # 输出：空。两个 map 永远只进不出。</span><br></pre></td></tr></table></figure>
+
+<p>叠加效应：</p>
+<ul>
+<li>每 tick 扫描成本 O(N)，N &#x3D; 见过的块总数，随链高度线性增长；</li>
+<li>扫描全程持读锁 → 所有 <code>AddBlockInfo</code>（写锁）排队 → goroutine 自旋堆积；</li>
+<li>600 万条目时，每秒一次的全表扫描吃掉约一个核，锁排队雪崩。</li>
+</ul>
+<p><strong>为什么历史测试没发现</strong>：200 万块时 N 小，慢被淹没在噪声里；单元测试根本跑不到「数百万条目 × 数小时」的规模。此类 bug 属于<strong>生命周期泄漏型性能 bug</strong>，只在「规模 × 时间」上显形。重启清空 map 即恢复满速——这又制造了「换镜像治好了」的强烈误导。</p>
+<h1 id="诊断方法论：每一步都可以复用"><a href="#诊断方法论：每一步都可以复用" class="headerlink" title="诊断方法论：每一步都可以复用"></a>诊断方法论：每一步都可以复用</h1><h2 id="1-量化症状"><a href="#1-量化症状" class="headerlink" title="1. 量化症状"></a>1. 量化症状</h2><p>从日志数批次：630 批&#x2F;10min ≈ 105 ops&#x2F;s（健康基线 8385 批）。<strong>先有数字，之后每个假设都用数字检验。</strong></p>
+<h2 id="2-三层-CPU-快照——「谁在忙」比「谁慢」更有指向性"><a href="#2-三层-CPU-快照——「谁在忙」比「谁慢」更有指向性" class="headerlink" title="2. 三层 CPU 快照——「谁在忙」比「谁慢」更有指向性"></a>2. 三层 CPU 快照——「谁在忙」比「谁慢」更有指向性</h2><figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">生产者（steemd）   CPU  13%    ← 本该满速，却闲着 = 被下游勒住</span><br><span class="line">batcher（中间层）  CPU 124%    ← 烧 1.2 核</span><br><span class="line">Mongo（存储）      CPU  7.5%   ← 几乎闲着</span><br></pre></td></tr></table></figure>
+
+<p>读法：<strong>下游闲、中间烧、上游被勒 → 瓶颈在中间层</strong>。若 Mongo 是慢源，Mongo CPU 应打满；若生产者自身慢，中间层不该忙。</p>
+<h2 id="3-用对端指标连环证伪"><a href="#3-用对端指标连环证伪" class="headerlink" title="3. 用对端指标连环证伪"></a>3. 用对端指标连环证伪</h2><table>
+<thead>
+<tr>
+<th>假设</th>
+<th>铁证</th>
+<th>判决</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Mongo 写得慢？</td>
+<td>自测单次批量写 21→53ms，28h 内 Mongo 忙碌率 ~2%</td>
+<td>❌</td>
+</tr>
+<tr>
+<td>换的镜像不对？</td>
+<td>容器镜像 ID 与构建产物完全一致</td>
+<td>❌</td>
+</tr>
+<tr>
+<td>2017 年区块数据变大、解析变慢？</td>
+<td>批次字节 300→450 B&#x2F;op，差 2 倍解释不了 13 倍劣化</td>
+<td>❌</td>
+</tr>
+<tr>
+<td>GC 压力？</td>
+<td>30 秒 1 次 GC、分配仅 1.2MB&#x2F;s</td>
+<td>❌</td>
+</tr>
+</tbody></table>
+<p>心法：<strong>别找「谁的嫌疑最大」，找「谁有铁证不在场」</strong>。每证伪一个，范围收窄一圈。</p>
+<h2 id="4-procfs-尸检（没有-pprof-时的核武器）"><a href="#4-procfs-尸检（没有-pprof-时的核武器）" class="headerlink" title="4. procfs 尸检（没有 pprof 时的核武器）"></a>4. procfs 尸检（没有 pprof 时的核武器）</h2><p>服务没开 pprof，但内核把证据免费放在 <code>/proc</code>：</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">/proc/&lt;PID&gt;/task/&lt;TID&gt;/stat   # 每线程累计 utime/stime</span><br><span class="line">/proc/&lt;PID&gt;/task/&lt;TID&gt;/wchan  # 此刻阻塞在哪个内核函数</span><br></pre></td></tr></table></figure>
+
+<p>现场：</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">7 个线程，各累计 15~48 分钟 utime（大量用户态计算）</span><br><span class="line">此刻全部停在 futex_do_wait（= 在等锁）</span><br></pre></td></tr></table></figure>
+
+<p>结论收敛为一句话：<strong>有人在持锁做一件又长又无聊的事</strong>——utime 高（烧过 CPU）+ futex（在等锁）+ GC 安静（烧的不是正业）&#x3D; 锁竞争自旋。</p>
+<h2 id="5-带画像回代码，一击定位"><a href="#5-带画像回代码，一击定位" class="headerlink" title="5. 带画像回代码，一击定位"></a>5. 带画像回代码，一击定位</h2><p>「持锁扫描一个不断增长的结构」→ <code>grep delete(</code> 零结果（只增不删）→ <code>flushUnwrittenBlocks</code> 每 tick 全表扫 + 双 RLock → 与尸检画像完全吻合。结案。</p>
+<h1 id="手术：两条铁律与并发安全论证"><a href="#手术：两条铁律与并发安全论证" class="headerlink" title="手术：两条铁律与并发安全论证"></a>手术：两条铁律与并发安全论证</h1><p><strong>两条铁律：</strong></p>
+<ol>
+<li><strong>临界区只做 O(1) 的事</strong> — 拿锁的范围缩到最小最快；</li>
+<li><strong>内存数据要有死亡</strong> — 用完即删，让「存在即未处理」成为不变量。</li>
+</ol>
+<p>修复（PR #51，1 个文件）：</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 旧：blocks 只进不出 + blocksWritten 打勾（两个真相源，永不收缩）</span></span><br><span class="line"><span class="comment">// 新：块写库成功后立即 delete(b.blocks, blockNum)</span></span><br><span class="line">b.blocksMu.Lock()</span><br><span class="line"><span class="keyword">for</span> _, block := <span class="keyword">range</span> blocksToWrite &#123;</span><br><span class="line">    <span class="built_in">delete</span>(b.blocks, block.BlockNum)</span><br><span class="line">&#125;</span><br><span class="line">b.blocksMu.Unlock()</span><br></pre></td></tr></table></figure>
+
+<p><code>blocksWritten</code> 整体删除：<strong>「还在 map 里」本身就等于「没写过」</strong>，一个真相源够了。两个 map 互相印证看似严谨，实则双倍内存、双把锁、还要维护一致性。失败写入不删条目 → 下个 tick 自动重试，原有语义保留。</p>
+<p><strong>修锁代码的最后一步永远是穷举交错的并发安全论证</strong>：同一块号的信息是确定性的（同一块必同 ID&#x2F;时间戳），任何「写成功→删除」与「另一批次重新登记同一块」的交错，最坏只是相同内容幂等多写一次，<strong>不存在丢数据的交错序列</strong>。</p>
+<p>修复前后实测对比：</p>
+<table>
+<thead>
+<tr>
+<th>指标</th>
+<th>修复前</th>
+<th>修复后</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>吞吐</td>
+<td>~105 ops&#x2F;s</td>
+<td>~1400 ops&#x2F;s，6.5h 后仍 1430</td>
+</tr>
+<tr>
+<td>queue full</td>
+<td>持续</td>
+<td>0</td>
+</tr>
+<tr>
+<td>服务内存</td>
+<td>450MB+ 随进度增长</td>
+<td>18~22MiB 恒定</td>
+</tr>
+<tr>
+<td>服务 CPU</td>
+<td>124%（自旋）</td>
+<td>22~31%</td>
+</tr>
+<tr>
+<td>生产者 CPU</td>
+<td>13%（被背压）</td>
+<td>~101%（天然瓶颈）</td>
+</tr>
+</tbody></table>
+<h1 id="通用心法（带走这四条）"><a href="#通用心法（带走这四条）" class="headerlink" title="通用心法（带走这四条）"></a>通用心法（带走这四条）</h1><ol>
+<li><strong>锁问题很少崩溃，多是「越跑越慢」</strong>。吞吐随运行时长下降 → 第一怀疑「某结构悄悄增长 + 有人持锁扫它」。</li>
+<li><strong>诊断「慢」的起手式：三层 CPU + 对端延迟</strong>。生产者&#x2F;中间层&#x2F;存储各拍一个 CPU，再看存储自己的耗时指标；谁烧谁闲，指向性极强。</li>
+<li><strong>重启能治好的病，别归因给「版本」</strong>。重启清空进程内状态，治好的往往是状态累积型 bug，与二进制无关——本次第一天就掉进了这个坑，浪费了一次归因正确的机会。</li>
+<li><strong>长跑测试的价值不止于数据</strong>。这次 2000 万块 replay 最大的副产品是逼出了一个单元测试永远测不出的 bug——「数据深度试验」最坚实的理由。</li>
+</ol>
+<h1 id="附：涉及的命令速查"><a href="#附：涉及的命令速查" class="headerlink" title="附：涉及的命令速查"></a>附：涉及的命令速查</h1><figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 三层 CPU</span></span><br><span class="line">docker stats --no-stream --format <span class="string">&quot;&#123;&#123;.Name&#125;&#125;: CPU &#123;&#123;.CPUPerc&#125;&#125; MEM &#123;&#123;.MemUsage&#125;&#125;&quot;</span> &lt;生产者&gt; &lt;中间层&gt; &lt;存储&gt;</span><br><span class="line"></span><br><span class="line"><span class="comment"># 吞吐计数（按日志特征行）</span></span><br><span class="line">docker logs &lt;容器&gt; --since 10m 2&gt;&amp;1 | grep -cE <span class="string">&quot;BATCH success&quot;</span></span><br><span class="line"></span><br><span class="line"><span class="comment"># 进程尸检</span></span><br><span class="line">PID=$(docker inspect &lt;容器&gt; --format <span class="string">&#x27;&#123;&#123;.State.Pid&#125;&#125;&#x27;</span>)</span><br><span class="line"><span class="keyword">for</span> t <span class="keyword">in</span> /proc/<span class="variable">$PID</span>/task/*/stat; <span class="keyword">do</span></span><br><span class="line">  awk <span class="string">&#x27;&#123;split($2,a,&quot;(&quot;); split(a[2],b,&quot;)&quot;); if ($14+$15&gt;100) print b[1], &quot;utime=&quot;$14, &quot;stime=&quot;$15&#125;&#x27;</span> <span class="variable">$t</span></span><br><span class="line"><span class="keyword">done</span></span><br><span class="line"><span class="built_in">cat</span> /proc/<span class="variable">$PID</span>/task/&lt;TID&gt;/wchan</span><br><span class="line"></span><br><span class="line"><span class="comment"># 只增不删体检</span></span><br><span class="line">grep -n <span class="string">&quot;delete(&quot;</span> &lt;文件&gt;</span><br><span class="line"></span><br><span class="line"><span class="comment"># 热替换（幂等 upsert + 对端重试为前提）</span></span><br><span class="line">docker compose build &lt;service&gt; &amp;&amp; docker compose up -d --no-deps --force-recreate &lt;service&gt;</span><br></pre></td></tr></table></figure>
+
+    </div>
+
+    
+    
+    
+
+    <footer class="post-footer">
+          <div class="reward-container">
+  <div>请我一杯咖啡吧！</div>
+  <button>
+    赞赏
+  </button>
+  <div class="post-reward">
+      <div>
+        <img src="/img/wepay.jpg" alt="ETY001 微信">
+        <span>微信</span>
+      </div>
+      <div>
+        <img src="/img/alipay.png" alt="ETY001 支付宝">
+        <span>支付宝</span>
+      </div>
+      <div>
+        <img src="/img/btc.png" alt="ETY001 比特币">
+        <span>比特币</span>
+      </div>
+
+  </div>
+</div>
+
+          
+
+<div class="post-copyright">
+<ul>
+  <li class="post-copyright-author">
+      <strong>原作者： </strong>ety001
+  </li>
+  <li class="post-copyright-link">
+      <strong>本文链接：</strong>
+      <a href="https://blog.akawa.ink/2026/08/26/batcher-lock-contention.html" title="「越跑越慢」的 Go 服务：一次锁竞争事故的完整复盘">https://blog.akawa.ink/2026/08/26/batcher-lock-contention.html</a>
+  </li>
+  <li class="post-copyright-license">
+      <strong>版权声明： </strong>本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" rel="noopener" target="_blank"><i class="fab fa-fw fa-creative-commons"></i>BY-NC-SA</a> 许可协议。转载请注明出处！
+  </li>
+</ul>
+</div>
+
+          <div class="post-tags">
+              <a href="/tags/%E7%BB%8F%E9%AA%8C/" rel="tag"># 经验</a>
+              <a href="/tags/Docker/" rel="tag"># Docker</a>
+              <a href="/tags/Go/" rel="tag"># Go</a>
+              <a href="/tags/%E5%B9%B6%E5%8F%91/" rel="tag"># 并发</a>
+              <a href="/tags/%E6%80%A7%E8%83%BD%E8%B0%83%E4%BC%98/" rel="tag"># 性能调优</a>
+          </div>
+
+        
+
+          <div class="post-nav">
+            <div class="post-nav-item">
+                <a href="/2026/08/15/ollama-yarn-context-extension.html" rel="prev" title="Ollama 模型上下文扩展实战：把 Qwen3.8-27B 从 256K 扩到 1M">
+                  <i class="fa fa-angle-left"></i> Ollama 模型上下文扩展实战：把 Qwen3.8-27B 从 256K 扩到 1M
+                </a>
+            </div>
+            <div class="post-nav-item">
+                <a href="/2026/09/06/tuning-local-27b-model-for-agent-frameworks.html" rel="next" title="让本地 27B 模型在 Agent 框架里真正干活：一次完整调优实录">
+                  让本地 27B 模型在 Agent 框架里真正干活：一次完整调优实录 <i class="fa fa-angle-right"></i>
+                </a>
+            </div>
+          </div>
+    </footer>
+  </article>
+</div>
+
+
+
+
+
+
+</div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+
+  <div class="copyright">
+    &copy; 2009 – 
+    <span itemprop="copyrightYear">2026</span>
+    <span class="with-love">
+      <i class="fa fa-heart"></i>
+    </span>
+    <span class="author" itemprop="copyrightHolder">ETY001</span>
+  </div>
+  <div class="powered-by">由 <a href="https://hexo.io/" rel="noopener" target="_blank">Hexo</a> & <a href="https://theme-next.js.org/pisces/" rel="noopener" target="_blank">NexT.Pisces</a> 强力驱动
+  </div>
+
+    </div>
+  </footer>
+
+  
+  <div class="toggle sidebar-toggle" role="button">
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+  </div>
+  <div class="back-to-top" role="button" aria-label="返回顶部">
+    <i class="fa fa-arrow-up fa-lg"></i>
+    <span>0%</span>
+  </div>
+  <div class="reading-progress-bar"></div>
+
+  <a href="https://github.com/ety001" class="github-corner" title="在 GitHub 上关注我" aria-label="在 GitHub 上关注我" rel="noopener" target="_blank"><svg width="80" height="80" viewBox="0 0 250 250" aria-hidden="true"><path d="M0,0 L115,115 L130,115 L142,142 L250,250 L250,0 Z"></path><path d="M128.3,109.0 C113.8,99.7 119.0,89.6 119.0,89.6 C122.0,82.7 120.5,78.6 120.5,78.6 C119.2,72.0 123.4,76.3 123.4,76.3 C127.3,80.9 125.5,87.3 125.5,87.3 C122.9,97.6 130.6,101.9 134.4,103.2" fill="currentColor" style="transform-origin: 130px 106px;" class="octo-arm"></path><path d="M115.0,115.0 C114.9,115.1 118.7,116.5 119.8,115.4 L133.7,101.6 C136.9,99.2 139.9,98.4 142.2,98.6 C133.8,88.0 127.5,74.4 143.8,58.0 C148.5,53.4 154.0,51.2 159.7,51.0 C160.3,49.4 163.2,43.6 171.4,40.1 C171.4,40.1 176.1,42.5 178.8,56.2 C183.1,58.6 187.2,61.8 190.9,65.4 C194.5,69.0 197.7,73.2 200.1,77.6 C213.8,80.2 216.3,84.9 216.3,84.9 C212.7,93.1 206.9,96.0 205.4,96.6 C205.1,102.4 203.0,107.8 198.3,112.5 C181.9,128.9 168.3,122.5 157.7,114.1 C157.9,116.9 156.7,120.9 152.7,124.9 L141.0,136.5 C139.8,137.7 141.6,141.9 141.8,141.8 Z" fill="currentColor" class="octo-body"></path></svg></a>
+
+<noscript>
+  <div class="noscript-warning">Theme NexT works best with JavaScript enabled</div>
+</noscript>
+
+</body>
+</html>

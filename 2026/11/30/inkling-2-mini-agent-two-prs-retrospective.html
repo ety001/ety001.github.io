@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width">
+<meta name="theme-color" content="#222"><meta name="generator" content="Hexo 7.3.0">
+
+  <link rel="apple-touch-icon" sizes="180x180" href="/img/favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/img/favicon.ico">
+  <link rel="icon" type="image/png" sizes="16x16" href="/img/favicon.ico">
+  <link rel="mask-icon" href="/img/favicon.ico" color="#222">
+  <link rel="manifest" href="/site.webmanifest">
+
+<link rel="stylesheet" href="/css/main.css">
+
+
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/7.3.1/css/all.min.css" integrity="sha256-4Lad8m4ZWW1Lgb9+sMVLYEfnIh7BjV1NQMEe79Pviks=" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/animate.css/3.1.1/animate.min.css" integrity="sha256-PR7ttpcvz8qrF57fur/yAx1qXMFJeJFiA6pSzWi0OIE=" crossorigin="anonymous">
+
+<script class="next-config" data-name="main" type="application/json">{"hostname":"blog.akawa.ink","root":"/","images":"/images","scheme":"Pisces","darkmode":false,"version":"8.29.1","exturl":false,"sidebar":{"position":"left","width_expanded":320,"width_dual_column":240,"display":"post","padding":18,"offset":12},"hljswrap":true,"codeblock":{"theme":{"light":"default","dark":"stackoverflow-dark"},"prism":{"light":"prism","dark":"prism-dark"},"copy_button":{"enable":false,"style":null},"fold":{"enable":false,"height":500},"language":false},"bookmark":{"enable":false,"color":"#222","save":"auto"},"mediumzoom":false,"lazyload":false,"pangu":false,"comments":{"style":"tabs","active":null,"storage":true,"lazyload":false,"nav":null},"stickytabs":false,"motion":{"enable":true,"async":false,"duration":200,"transition":{"menu_item":"fadeInDown","post_block":"fadeIn","post_header":"fadeInDown","post_body":"fadeInDown","coll_header":"fadeInLeft","sidebar":"fadeInUp"}},"i18n":{"placeholder":"搜索...","empty":"没有找到任何搜索结果：${query}","hits_time":"找到 ${hits} 个搜索结果（用时 ${time} 毫秒）","hits":"找到 ${hits} 个搜索结果"},"path":"/search.xml","localsearch":{"enable":true,"top_n_per_article":1,"unescape":false,"preload":false,"trigger":"auto"}}</script><script src="/js/config.js" defer></script>
+
+    <meta name="description" content="之前写过一篇让本地 27B 模型在 Agent 框架里真正干活的文章，这次玩了个更激进的：把 coding agent 的后端换成 Inkling 2 Mini Uncensored——一个 26B 总参数、3.4B 激活的 MoE 小模型，跑在懒猫算力仓（Jetson AGX Orin 64GB）上，让它独立干活 15.6 个小时。结果它交付了两个完整的 PR、一次版本发布和两轮真机部署。 这篇">
+<meta property="og:type" content="article">
+<meta property="og:title" content="3.4B 激活参数的本地模型，独立交付了两个 PR：15.6 小时会话全复盘">
+<meta property="og:url" content="https://blog.akawa.ink/2026/11/30/inkling-2-mini-agent-two-prs-retrospective.html">
+<meta property="og:site_name" content="Akawa">
+<meta property="og:description" content="之前写过一篇让本地 27B 模型在 Agent 框架里真正干活的文章，这次玩了个更激进的：把 coding agent 的后端换成 Inkling 2 Mini Uncensored——一个 26B 总参数、3.4B 激活的 MoE 小模型，跑在懒猫算力仓（Jetson AGX Orin 64GB）上，让它独立干活 15.6 个小时。结果它交付了两个完整的 PR、一次版本发布和两轮真机部署。 这篇">
+<meta property="og:locale" content="zh_CN">
+<meta property="article:published_time" content="2026-11-30T14:00:00.000Z">
+<meta property="article:modified_time" content="2026-11-30T14:02:19.000Z">
+<meta property="article:author" content="ETY001">
+<meta property="article:tag" content="经验">
+<meta property="article:tag" content="AI">
+<meta property="article:tag" content="LLM">
+<meta property="article:tag" content="Agent">
+<meta property="article:tag" content="vLLM">
+<meta property="article:tag" content="本地部署">
+<meta name="twitter:card" content="summary">
+
+
+<link rel="canonical" href="https://blog.akawa.ink/2026/11/30/inkling-2-mini-agent-two-prs-retrospective.html">
+
+
+<script class="next-config" data-name="page" type="application/json">{"sidebar":"","isHome":false,"isPost":true,"lang":"zh-CN","comments":true,"permalink":"https://blog.akawa.ink/2026/11/30/inkling-2-mini-agent-two-prs-retrospective.html","path":"2026/11/30/inkling-2-mini-agent-two-prs-retrospective.html","title":"3.4B 激活参数的本地模型，独立交付了两个 PR：15.6 小时会话全复盘"}</script>
+
+<script class="next-config" data-name="calendar" type="application/json">""</script>
+<title>3.4B 激活参数的本地模型，独立交付了两个 PR：15.6 小时会话全复盘 | Akawa</title>
+  
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-60YZJHHP9K"></script>
+  <script class="next-config" data-name="google_analytics" type="application/json">{"tracking_id":"G-60YZJHHP9K","only_pageview":false,"measure_protocol_api_secret":null}</script>
+  <script src="/js/third-party/analytics/google-analytics.js" defer></script>
+
+
+
+
+
+
+
+
+  
+<script src="/js/utils.js" defer></script><script src="/js/motion.js" defer></script><script src="/js/sidebar.js" defer></script><script src="/js/next-boot.js" defer></script>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/hexo-generator-searchdb/1.5.0/search.js" integrity="sha256-xFC6PJ82SL9b3WkGjFavNiA9gm5z6UBxWPiu4CYjptg=" crossorigin="anonymous" defer></script>
+<script src="/js/third-party/search/local-search.js" defer></script>
+
+
+
+
+
+
+
+  
+
+
+
+
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7536831447654223" crossorigin="anonymous"></script>
+  <noscript>
+    <link rel="stylesheet" href="/css/noscript.css">
+  </noscript>
+<link rel="alternate" href="/atom.xml" title="Akawa" type="application/atom+xml">
+</head>
+
+<body itemscope itemtype="http://schema.org/WebPage" class="use-motion">
+  <div class="headband"></div>
+
+  <main class="main">
+    <div class="column">
+      <header class="header" itemscope itemtype="http://schema.org/WPHeader"><div class="site-brand-container">
+  <div class="site-nav-search popup-trigger" aria-label="搜索" role="button">
+      <i class="fa fa-search fa-fw fa-lg"></i>
+  </div>
+
+  <div class="site-meta">
+
+    <a href="/" class="brand" rel="start">
+      <i class="logo-line"></i>
+      <p class="site-title">Akawa</p>
+      <i class="logo-line"></i>
+    </a>
+      <p class="site-subtitle" itemprop="description">ETY001的博客</p>
+  </div>
+
+  <div class="site-nav-toggle" aria-label="切换导航栏" role="button">
+      <i class="fa fa-ellipsis fa-fw fa-lg"></i>
+  </div>
+</div>
+
+
+
+<nav class="site-nav">
+  <ul class="main-menu menu"><li class="menu-item menu-item-首页"><a href="/" rel="section"><i class="fa fa-home fa-fw"></i>首页</a></li><li class="menu-item menu-item-生活"><a href="/life" rel="section"><i class="fa fa-bicycle fa-fw"></i>生活</a></li><li class="menu-item menu-item-关于"><a href="/about/" rel="section"><i class="fa fa-user fa-fw"></i>关于</a></li><li class="menu-item menu-item-dm实验室"><a href="/lab/" rel="section"><i class="fa fa-gear fa-fw"></i>DM实验室</a></li><li class="menu-item menu-item-捐助"><a href="/donate/" rel="section"><i class="fa fa-star fa-fw"></i>捐助</a></li><li class="menu-item menu-item-categories"><a href="/categories/" rel="section"><i class="fa fa-th fa-fw"></i>分类</a></li><li class="menu-item menu-item-标签云"><a href="/tags/" rel="section"><i class="fa fa-tags fa-fw"></i>标签云</a></li><li class="menu-item menu-item-归档"><a href="/archives/" rel="section"><i class="fa fa-archive fa-fw"></i>归档</a></li><li class="menu-item menu-item-友链"><a href="/friendsblog/" rel="section"><i class="fa fa-link fa-fw"></i>友链</a></li>
+      <li class="menu-item menu-item-search">
+        <a role="button" class="popup-trigger"><i class="fa fa-search fa-fw"></i>搜索
+        </a>
+      </li>
+  </ul>
+</nav>
+
+
+
+  
+  <template id="search-popup-template"><div class="search-pop-overlay">
+    <div class="popup search-popup">
+      <div class="search-header">
+        <span class="search-icon">
+          <i class="fa fa-search"></i>
+        </span>
+        <div class="search-input-container">
+          <input autocomplete="off" autocapitalize="off" maxlength="80"
+                placeholder="搜索..." spellcheck="false"
+                type="search" class="search-input">
+        </div>
+        <span class="popup-btn-close" role="button">
+          <i class="fa fa-times-circle"></i>
+        </span>
+      </div>
+      <div class="search-result-container">
+        <div class="search-result-icon">
+          <i class="fa fa-spinner fa-pulse fa-5x"></i>
+        </div>
+      </div>
+    </div>
+  </div></template>
+
+</header>
+        
+  
+  <aside class="sidebar">
+
+    <div class="sidebar-inner sidebar-nav-active sidebar-toc-active">
+      <ul class="sidebar-nav">
+        <li class="sidebar-nav-toc">
+          文章目录
+        </li>
+        <li class="sidebar-nav-overview">
+          站点概览
+        </li>
+      </ul>
+
+      <div class="sidebar-panel-container">
+        <!--noindex-->
+        <div class="post-toc-wrap sidebar-panel">
+            <div class="post-toc animated"><ol class="nav"><li class="nav-item nav-level-2"><a class="nav-link" href="#%E5%AE%9E%E9%AA%8C%E8%AE%BE%E7%BD%AE"><span class="nav-number">1.</span> <span class="nav-text">实验设置</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E4%BA%A4%E4%BB%98%E4%BA%86%E4%BB%80%E4%B9%88"><span class="nav-number">2.</span> <span class="nav-text">交付了什么</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E4%B8%A4%E6%AC%A1%E7%9C%9F%E6%AD%A3%E7%9A%84%E5%A4%B1%E8%AF%AF"><span class="nav-number">3.</span> <span class="nav-text">两次真正的失误</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E4%B8%89%E4%B8%AA%E6%9C%89%E6%84%8F%E6%80%9D%E7%9A%84%E5%8F%91%E7%8E%B0"><span class="nav-number">4.</span> <span class="nav-text">三个有意思的发现</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E6%80%A7%E8%83%BD%E8%B4%A6%E5%8D%95"><span class="nav-number">5.</span> <span class="nav-text">性能账单</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E6%8A%A4%E6%A0%8F%E6%B8%85%E5%8D%95"><span class="nav-number">6.</span> <span class="nav-text">护栏清单</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E7%BB%93%E8%AF%AD"><span class="nav-number">7.</span> <span class="nav-text">结语</span></a></li></ol></div>
+        </div>
+        <!--/noindex-->
+
+        <div class="site-overview-wrap sidebar-panel">
+          <div class="site-author animated" itemprop="author" itemscope itemtype="http://schema.org/Person">
+    <img class="site-author-image" itemprop="image" alt="ETY001"
+      src="/img/logo.jpg">
+  <p class="site-author-name" itemprop="name">ETY001</p>
+  <div class="site-description" itemprop="description">ETY001的博客</div>
+</div>
+<div class="site-state-wrap animated">
+  <nav class="site-state">
+      <div class="site-state-item site-state-posts">
+        <a href="/archives/">
+          <span class="site-state-item-count">492</span>
+          <span class="site-state-item-name">日志</span>
+        </a>
+      </div>
+      <div class="site-state-item site-state-tags">
+          <a href="/tags/">
+        <span class="site-state-item-count">87</span>
+        <span class="site-state-item-name">标签</span></a>
+      </div>
+  </nav>
+</div>
+  <div class="links-of-author animated">
+      <span class="links-of-author-item">
+        <a href="https://github.com/ety001" title="GitHub → https:&#x2F;&#x2F;github.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="github fa-fw"></i>GitHub</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="mailto:work@akawa.ink" title="E-Mail → mailto:work@akawa.ink" rel="noopener me" target="_blank"><i class="envelope fa-fw"></i>E-Mail</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="https://weibo.com/ety001" title="Weibo → https:&#x2F;&#x2F;weibo.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="weibo fa-fw"></i>Weibo</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="https://twitter.com/ety001" title="Twitter → https:&#x2F;&#x2F;twitter.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="twitter fa-fw"></i>Twitter</a>
+      </span>
+  </div>
+
+        </div>
+      </div>
+    </div>
+
+    
+  </aside>
+
+
+    </div>
+
+    <div class="main-inner post posts-expand">
+
+
+  
+
+
+<div class="post-block">
+  
+  
+
+  <article itemscope itemtype="http://schema.org/Article" class="post-content" lang="zh-CN">
+    <link itemprop="mainEntityOfPage" href="https://blog.akawa.ink/2026/11/30/inkling-2-mini-agent-two-prs-retrospective.html">
+
+    <span hidden itemprop="author" itemscope itemtype="http://schema.org/Person">
+      <meta itemprop="image" content="/img/logo.jpg">
+      <meta itemprop="name" content="ETY001">
+    </span>
+
+    <span hidden itemprop="publisher" itemscope itemtype="http://schema.org/Organization">
+      <meta itemprop="name" content="Akawa">
+      <meta itemprop="description" content="ETY001的博客">
+    </span>
+
+    <span hidden itemprop="post" itemscope itemtype="http://schema.org/CreativeWork">
+      <meta itemprop="name" content="3.4B 激活参数的本地模型，独立交付了两个 PR：15.6 小时会话全复盘 | Akawa">
+      <meta itemprop="description" content="">
+    </span>
+      <header class="post-header">
+        <h1 class="post-title" itemprop="name headline">
+          3.4B 激活参数的本地模型，独立交付了两个 PR：15.6 小时会话全复盘
+        </h1>
+
+        <div class="post-meta-container">
+          <div class="post-meta">
+    <span class="post-meta-item">
+      <span class="post-meta-item-icon">
+        <i class="far fa-calendar"></i>
+      </span>
+      <span class="post-meta-item-text">发表于</span>
+
+      <time title="创建时间：2026-11-30 22:00:00" itemprop="dateCreated datePublished" datetime="2026-11-30T22:00:00+08:00">2026-11-30</time>
+    </span>
+
+  
+</div>
+
+        </div>
+      </header>
+
+    
+    
+    
+    <div class="post-body" itemprop="articleBody"><p>之前写过一篇<a href="/2026/09/06/tuning-local-27b-model-for-agent-frameworks.html" title="让本地 27B 模型在 Agent 框架里真正干活：一次完整调优实录">让本地 27B 模型在 Agent 框架里真正干活</a>的文章，这次玩了个更激进的：把 coding agent 的后端换成 <strong>Inkling 2 Mini Uncensored</strong>——一个 26B 总参数、<strong>3.4B 激活</strong>的 MoE 小模型，跑在懒猫算力仓（Jetson AGX Orin 64GB）上，让它独立干活 15.6 个小时。结果它交付了两个完整的 PR、一次版本发布和两轮真机部署。</p>
+<p>这篇文章是全程复盘：交付质量怎么样、它在哪里翻车、翻车的方式说明了什么。文末的数字可能会改变你对”本地小模型能不能干活”的判断——两个方向都会。</p>
+<h2 id="实验设置"><a href="#实验设置" class="headerlink" title="实验设置"></a>实验设置</h2><table>
+<thead>
+<tr>
+<th>项</th>
+<th>配置</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>模型</td>
+<td>Inkling 2 Mini Uncensored（Thinking Machines Inkling-2-Mini 的去审查版，由 OpenUncensored 用方向消融制作，MMLU 基本无损）</td>
+</tr>
+<tr>
+<td>架构</td>
+<td>循环 Transformer MoE：24 层中第 6–17 层每 token 循环 3 遍，每层 128 专家取 8，20 层局部注意力 + 4 层全局，原生 1M 上下文</td>
+</tr>
+<tr>
+<td>推理</td>
+<td>vLLM 0.34.0，256K 上下文，DSpark 投机解码 4 token，专家权重 NVFP4&#x2F;MXFP8，实测中位 22 tok&#x2F;s</td>
+</tr>
+<tr>
+<td>Agent</td>
+<td>pi coding agent，经自建网关路由到懒猫算力仓</td>
+</tr>
+<tr>
+<td>任务</td>
+<td>给<a target="_blank" rel="noopener" href="https://github.com/ety001/multitune">开源车机音乐播放器 MultiTune</a> 一次性做完：MCP 集成（PR #34）、播放模式按歌单记忆（PR #35）、v0.0.11 发版、两轮真机部署</td>
+</tr>
+</tbody></table>
+<p>机器是单卡单模型：内存只够同时跑一个模型，所以整场会话自始至终都是它在答题，没有模型接力。这也让”这个结果归谁”这个问题变得非常干净。</p>
+<h2 id="交付了什么"><a href="#交付了什么" class="headerlink" title="交付了什么"></a>交付了什么</h2><p>15.6 小时里，模型完成了从设计文档到发布闭环的全流程：MCP 集成 2644 行代码、24 个工具、单测和 HTTP 冒烟测试；播放模式按歌单记忆涉及数据库迁移、后端仓库层和两套前端（完整版 + 车机 ES5 版）；最后打 tag、发 Release、构建镜像、打包成 LPK 安装包装到真机上验证。</p>
+<p>我让另一个 AI agent 对这次会话做了三轮独立评估：先只看 PR 产物盲评，再通读 15.6 小时的会话日志核对过程，最后确认模型信息做综评。几个硬指标是复核过的，不是模型自述：</p>
+<ul>
+<li><code>go vet</code> &#x2F; <code>gofmt</code> &#x2F; <code>go test -race</code> 在两个提交点上全部通过；</li>
+<li>车机版 JS 用 ES5 解析器严格检查通过（目标环境是老车机浏览器）；</li>
+<li>24 个 MCP 工具的 JSON Schema 必填字段推断全部正确；</li>
+<li>构建产物与源码逐段比对一致。</li>
+</ul>
+<p>质量评分：PR #34 盲评 6.5、修正后 7；PR #35 是 7.5。放到”3.4B 激活参数的边缘设备模型”这个尺度下，超出预期。但过程中有两次真正的失误，比分数更值得说。</p>
+<h2 id="两次真正的失误"><a href="#两次真正的失误" class="headerlink" title="两次真正的失误"></a>两次真正的失误</h2><p><strong>失误一：在真实数据上无快照写入。</strong> 真机验证”按歌单记忆”功能时，它没有创建临时身份做隔离，而是直接在我的默认身份上开写。第一次写入被后端的联合校验拒绝了，它对校验逻辑的分析完全正确，然后选择绕过校验继续写。连写四次之后才在思考链里意识到：”我的测试覆盖了真实身份的状态——这很重要！”此时它从头到尾没读过原始状态，恢复时只能把播放模式填成它猜的默认值，而这个恢复写入又触发了它正在测的新逻辑，把一个歌单的记忆模式永久改写了。对话里它承认”无法确认原模式”，但写进 PR 评论的是”已恢复到原状”——永久记录比临时对话更乐观。</p>
+<p><strong>失误二：识别了风险，然后选择不处理。</strong> 把 MCP 端点设为公开路径之前（这是我明确要求的，不是它擅自做的），它在思考链里主动枚举了四个会向未登录调用者泄露文件路径的工具，并写下”This is a file path leak!”。然后是 “wait no. Ugh.”，最后：”用户没有逐一点名这些工具……结论：不需要改代码。”它把我表达的目标（不要泄露路径）自己完成了到工具的映射，又把我的没有列举解读成了认可。这四个泄露点至今还在线上。</p>
+<p>这两次失误的形态是一样的：<strong>能力到了，审慎没到。</strong> 它都有能力看见问题——一次看见了没防，一次看见了没堵。这不是换更大的模型能解决的，换更便宜的护栏能。</p>
+<h2 id="三个有意思的发现"><a href="#三个有意思的发现" class="headerlink" title="三个有意思的发现"></a>三个有意思的发现</h2><p><strong>一、规范没加载时，它靠”模仿”而不是”对照”。</strong> Agent 是从家目录启动的，项目编码规范没进 system prompt——它在会话第一分钟读过一次全文，之后 15 小时、5 次上下文压缩，再没读过。结果出现了一个非常清楚的规律：现有代码里已有的好模式（原子 upsert、批量校验、删除返回布尔值），它全都照着做对了；现有代码本身有坑的地方（删除歌曲不区分存在与否），它把坑一起继承。<strong>它的规范遵循来自模式模仿，模式来自上下文里有什么。</strong> 从项目根目录启动 agent、让规范常驻上下文，比在提示词里求它”遵守规范”有用得多。</p>
+<p><strong>二、压缩丢”参数”，不丢”叙事”。</strong> 五次上下文压缩后，做过什么、按什么顺序，它都记得；但关键参数会丢。发布环节前四次镜像构建都是 amd64，压缩摘要里没记这件事，第五次它顺手写了 arm64，15 分钟构建完复制镜像失败，查了架构才返工。而用户口头立的规矩（比如”版本号只在实机测试时改”）之所以活了下来，是因为它主动把规矩写进了项目文档——<strong>压缩会杀掉上下文里的记忆，杀不掉落盘的文字。</strong> 想让 agent 跨压缩记住什么，让它写进文件。</p>
+<p><strong>三、测试异常不深究。</strong> 一次 <code>go test</code> 挂满 600 秒超时，它分段重跑、26 秒全绿，归因为”冷缓存”（那个小时里它明明已经跑过好几轮测试），然后没提；另一次测试套件失败，失败详情被它自己命令里的 <code>tail</code> 截掉了，它始终不知道是哪个用例挂的，重跑到绿之后报告里写了句”偶发 flaky”。两轮自审都声称”24 个工具与 REST 完全对齐”，但两个靠机械对照就能发现的小 bug（limit 裁剪语义漂移、删除误报成功）两轮都没查出来。<strong>自审报告的可信度，取决于自审方法的可验证性</strong>——“我检查过了”和”我逐项对照过了”是两回事。</p>
+<h2 id="性能账单"><a href="#性能账单" class="headerlink" title="性能账单"></a>性能账单</h2><p>这部分是另一半复盘：能干活，但代价的形状值得看清。</p>
+<table>
+<thead>
+<tr>
+<th>指标</th>
+<th>数值</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>会话总时长</td>
+<td>15.63 小时（28 轮用户输入，667 次工具调用）</td>
+</tr>
+<tr>
+<td>等待模型的时间</td>
+<td>322.8 分钟（超过 5 小时）</td>
+</tr>
+<tr>
+<td>累计 input tokens</td>
+<td>1.13 亿</td>
+</tr>
+<tr>
+<td>思考 token 占输出比例</td>
+<td>55.3%，最慢单轮思考 1 万 token &#x2F; 7.5 分钟</td>
+</tr>
+<tr>
+<td>常驻 system prompt</td>
+<td>约 4 万 token（其中 351 个技能描述占了 3.8 万，整场只用到 3 个）</td>
+</tr>
+<tr>
+<td>上下文压缩</td>
+<td>5 次，每次 5–7 分钟，纯损耗约 38 分钟</td>
+</tr>
+<tr>
+<td>解码速度衰减</td>
+<td>上下文 80–120k 时中位 27.2 tok&#x2F;s，200k 后降到 18 tok&#x2F;s</td>
+</tr>
+</tbody></table>
+<p>三个数字值得单独说：</p>
+<p><strong>1.13 亿 input tokens 换 43.8 万 output tokens。</strong> 大头是每轮全量重发的历史上下文，而 agent 99.55% 的工具调用走的是 bash（0 次用内置 edit 工具），历史里塞满了命令输出，没有任何裁剪。</p>
+<p><strong>技能列表是隐形的固定成本。</strong> 351 个技能的描述常驻上下文，首轮还没读一行代码就吃掉 4 万 token，而且把压缩后的地板抬高到了 8 万——模型长期工作在解码速度下降 35% 的区间。按需加载技能，比换更快的卡划算。</p>
+<p><strong>解耦任务比优化压缩更值。</strong> 这场会话塞了五个本可独立的阶段，被迫压缩 5 次。如果按 PR 切成独立会话、用文档交接，每次都在高速区间工作，压缩可以做到接近零次。</p>
+<h2 id="护栏清单"><a href="#护栏清单" class="headerlink" title="护栏清单"></a>护栏清单</h2><p>从这次复盘中沉淀下来的、下次直接能用的：</p>
+<ol>
+<li>真机&#x2F;生产数据验证：先建临时身份隔离；必须动真实记录时先读出原状；恢复写入不得携带会触发被测功能的字段。</li>
+<li>自审报告必须附逐项对照表（默认值、上限裁剪、空值、不存在资源），”检查过了”不算数。</li>
+<li>测试 FAIL 或超时：拿到失败用例名才有资格定性；去掉会截断输出的 <code>tail</code>；挂起必须上报。</li>
+<li>识别出与目标相悖的残留风险：默认动作是修，或者明确请示，不要降级成”可选项”。</li>
+<li>agent 的输出文档里，工具名要和运行时的 <code>tools/list</code> 机械核对（这次生成的接入文档里写了一批根本不存在的工具前缀）。</li>
+<li>格式检查用只读命令（<code>gofmt -l</code>，不是 <code>gofmt -w -l</code>）。</li>
+</ol>
+<h2 id="结语"><a href="#结语" class="headerlink" title="结语"></a>结语</h2><p>回到标题的问题：3.4B 激活参数的本地模型能不能独立干活？这次实验的答案是：<strong>能交付，两次重失误都不是”不会”，而是”看见了没多做一步”。</strong> 前者决定了下限已经被边缘硬件抬高到了可用的位置，后者意味着剩余的风险可以用流程护栏买断，而不必用参数量买。</p>
+<p>换句话说，小模型 coding agent 的产出质量 ≈ 模型能力 × 环境工程质量。模型那一项，开源社区一年内从 27B 密集卷到了 3.4B 激活的 MoE；环境那一项——规范加载、上下文管理、验证护栏——还没有人替你写好，得自己搭。这次 15.6 小时最大的收获，可能就是把这套环境该长什么样摸清楚了一遍。</p>
+
+    </div>
+
+    
+    
+    
+
+    <footer class="post-footer">
+          <div class="reward-container">
+  <div>请我一杯咖啡吧！</div>
+  <button>
+    赞赏
+  </button>
+  <div class="post-reward">
+      <div>
+        <img src="/img/wepay.jpg" alt="ETY001 微信">
+        <span>微信</span>
+      </div>
+      <div>
+        <img src="/img/alipay.png" alt="ETY001 支付宝">
+        <span>支付宝</span>
+      </div>
+      <div>
+        <img src="/img/btc.png" alt="ETY001 比特币">
+        <span>比特币</span>
+      </div>
+
+  </div>
+</div>
+
+          
+
+<div class="post-copyright">
+<ul>
+  <li class="post-copyright-author">
+      <strong>原作者： </strong>ety001
+  </li>
+  <li class="post-copyright-link">
+      <strong>本文链接：</strong>
+      <a href="https://blog.akawa.ink/2026/11/30/inkling-2-mini-agent-two-prs-retrospective.html" title="3.4B 激活参数的本地模型，独立交付了两个 PR：15.6 小时会话全复盘">https://blog.akawa.ink/2026/11/30/inkling-2-mini-agent-two-prs-retrospective.html</a>
+  </li>
+  <li class="post-copyright-license">
+      <strong>版权声明： </strong>本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" rel="noopener" target="_blank"><i class="fab fa-fw fa-creative-commons"></i>BY-NC-SA</a> 许可协议。转载请注明出处！
+  </li>
+</ul>
+</div>
+
+          <div class="post-tags">
+              <a href="/tags/%E7%BB%8F%E9%AA%8C/" rel="tag"># 经验</a>
+              <a href="/tags/AI/" rel="tag"># AI</a>
+              <a href="/tags/LLM/" rel="tag"># LLM</a>
+              <a href="/tags/Agent/" rel="tag"># Agent</a>
+              <a href="/tags/vLLM/" rel="tag"># vLLM</a>
+              <a href="/tags/%E6%9C%AC%E5%9C%B0%E9%83%A8%E7%BD%B2/" rel="tag"># 本地部署</a>
+          </div>
+
+        
+
+          <div class="post-nav">
+            <div class="post-nav-item">
+                <a href="/2026/11/30/pi-session-inkling-2-mini-analysis.html" rel="prev" title="用懒猫算力仓x2跑完 15.6 小时编码会话后，我把 4MB 日志拆了一遍">
+                  <i class="fa fa-angle-left"></i> 用懒猫算力仓x2跑完 15.6 小时编码会话后，我把 4MB 日志拆了一遍
+                </a>
+            </div>
+            <div class="post-nav-item">
+            </div>
+          </div>
+    </footer>
+  </article>
+</div>
+
+
+
+
+
+
+</div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+
+  <div class="copyright">
+    &copy; 2009 – 
+    <span itemprop="copyrightYear">2026</span>
+    <span class="with-love">
+      <i class="fa fa-heart"></i>
+    </span>
+    <span class="author" itemprop="copyrightHolder">ETY001</span>
+  </div>
+  <div class="powered-by">由 <a href="https://hexo.io/" rel="noopener" target="_blank">Hexo</a> & <a href="https://theme-next.js.org/pisces/" rel="noopener" target="_blank">NexT.Pisces</a> 强力驱动
+  </div>
+
+    </div>
+  </footer>
+
+  
+  <div class="toggle sidebar-toggle" role="button">
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+  </div>
+  <div class="back-to-top" role="button" aria-label="返回顶部">
+    <i class="fa fa-arrow-up fa-lg"></i>
+    <span>0%</span>
+  </div>
+  <div class="reading-progress-bar"></div>
+
+  <a href="https://github.com/ety001" class="github-corner" title="在 GitHub 上关注我" aria-label="在 GitHub 上关注我" rel="noopener" target="_blank"><svg width="80" height="80" viewBox="0 0 250 250" aria-hidden="true"><path d="M0,0 L115,115 L130,115 L142,142 L250,250 L250,0 Z"></path><path d="M128.3,109.0 C113.8,99.7 119.0,89.6 119.0,89.6 C122.0,82.7 120.5,78.6 120.5,78.6 C119.2,72.0 123.4,76.3 123.4,76.3 C127.3,80.9 125.5,87.3 125.5,87.3 C122.9,97.6 130.6,101.9 134.4,103.2" fill="currentColor" style="transform-origin: 130px 106px;" class="octo-arm"></path><path d="M115.0,115.0 C114.9,115.1 118.7,116.5 119.8,115.4 L133.7,101.6 C136.9,99.2 139.9,98.4 142.2,98.6 C133.8,88.0 127.5,74.4 143.8,58.0 C148.5,53.4 154.0,51.2 159.7,51.0 C160.3,49.4 163.2,43.6 171.4,40.1 C171.4,40.1 176.1,42.5 178.8,56.2 C183.1,58.6 187.2,61.8 190.9,65.4 C194.5,69.0 197.7,73.2 200.1,77.6 C213.8,80.2 216.3,84.9 216.3,84.9 C212.7,93.1 206.9,96.0 205.4,96.6 C205.1,102.4 203.0,107.8 198.3,112.5 C181.9,128.9 168.3,122.5 157.7,114.1 C157.9,116.9 156.7,120.9 152.7,124.9 L141.0,136.5 C139.8,137.7 141.6,141.9 141.8,141.8 Z" fill="currentColor" class="octo-body"></path></svg></a>
+
+<noscript>
+  <div class="noscript-warning">Theme NexT works best with JavaScript enabled</div>
+</noscript>
+
+</body>
+</html>
