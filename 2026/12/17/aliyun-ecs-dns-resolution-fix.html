@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width">
+<meta name="theme-color" content="#222"><meta name="generator" content="Hexo 7.3.0">
+
+  <link rel="apple-touch-icon" sizes="180x180" href="/img/favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/img/favicon.ico">
+  <link rel="icon" type="image/png" sizes="16x16" href="/img/favicon.ico">
+  <link rel="mask-icon" href="/img/favicon.ico" color="#222">
+  <link rel="manifest" href="/site.webmanifest">
+
+<link rel="stylesheet" href="/css/main.css">
+
+
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/7.3.1/css/all.min.css" integrity="sha256-4Lad8m4ZWW1Lgb9+sMVLYEfnIh7BjV1NQMEe79Pviks=" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/animate.css/3.1.1/animate.min.css" integrity="sha256-PR7ttpcvz8qrF57fur/yAx1qXMFJeJFiA6pSzWi0OIE=" crossorigin="anonymous">
+
+<script class="next-config" data-name="main" type="application/json">{"hostname":"blog.akawa.ink","root":"/","images":"/images","scheme":"Pisces","darkmode":false,"version":"8.29.1","exturl":false,"sidebar":{"position":"left","width_expanded":320,"width_dual_column":240,"display":"post","padding":18,"offset":12},"hljswrap":true,"codeblock":{"theme":{"light":"default","dark":"stackoverflow-dark"},"prism":{"light":"prism","dark":"prism-dark"},"copy_button":{"enable":false,"style":null},"fold":{"enable":false,"height":500},"language":false},"bookmark":{"enable":false,"color":"#222","save":"auto"},"mediumzoom":false,"lazyload":false,"pangu":false,"comments":{"style":"tabs","active":null,"storage":true,"lazyload":false,"nav":null},"stickytabs":false,"motion":{"enable":true,"async":false,"duration":200,"transition":{"menu_item":"fadeInDown","post_block":"fadeIn","post_header":"fadeInDown","post_body":"fadeInDown","coll_header":"fadeInLeft","sidebar":"fadeInUp"}},"i18n":{"placeholder":"搜索...","empty":"没有找到任何搜索结果：${query}","hits_time":"找到 ${hits} 个搜索结果（用时 ${time} 毫秒）","hits":"找到 ${hits} 个搜索结果"},"path":"/search.xml","localsearch":{"enable":true,"top_n_per_article":1,"unescape":false,"preload":false,"trigger":"auto"}}</script><script src="/js/config.js" defer></script>
+
+    <meta name="description" content="引子某天夜里收到一波服务告警：多台阿里云 ECS 上一组通过 frp 做内网穿透的服务全部断连。检查发现一个很典型的症状组合——所有直连 IP 的服务活着，所有依赖域名解析的服务全断。 这种组合第一嫌疑就是 DNS。本文记录这次排查和最终的持久化修复方案，核心结论是两条：阿里云内网 DNS（100.100.2.136&#x2F;138）存在对部分实例失联的老毛病；而这类镜像上的 &#x2F;etc&#x2F;resolv.co">
+<meta property="og:type" content="article">
+<meta property="og:title" content="阿里云 ECS 内网 DNS 失联排查与持久化修复：netplan + systemd-resolved 双层处理">
+<meta property="og:url" content="https://blog.akawa.ink/2026/12/17/aliyun-ecs-dns-resolution-fix.html">
+<meta property="og:site_name" content="Akawa">
+<meta property="og:description" content="引子某天夜里收到一波服务告警：多台阿里云 ECS 上一组通过 frp 做内网穿透的服务全部断连。检查发现一个很典型的症状组合——所有直连 IP 的服务活着，所有依赖域名解析的服务全断。 这种组合第一嫌疑就是 DNS。本文记录这次排查和最终的持久化修复方案，核心结论是两条：阿里云内网 DNS（100.100.2.136&#x2F;138）存在对部分实例失联的老毛病；而这类镜像上的 &#x2F;etc&#x2F;resolv.co">
+<meta property="og:locale" content="zh_CN">
+<meta property="article:published_time" content="2026-12-17T15:30:00.000Z">
+<meta property="article:modified_time" content="2026-12-17T15:30:42.000Z">
+<meta property="article:author" content="ETY001">
+<meta property="article:tag" content="Linux">
+<meta property="article:tag" content="DNS">
+<meta property="article:tag" content="阿里云">
+<meta property="article:tag" content="systemd">
+<meta property="article:tag" content="运维">
+<meta property="article:tag" content="踩坑">
+<meta name="twitter:card" content="summary">
+
+
+<link rel="canonical" href="https://blog.akawa.ink/2026/12/17/aliyun-ecs-dns-resolution-fix.html">
+
+
+<script class="next-config" data-name="page" type="application/json">{"sidebar":"","isHome":false,"isPost":true,"lang":"zh-CN","comments":true,"permalink":"https://blog.akawa.ink/2026/12/17/aliyun-ecs-dns-resolution-fix.html","path":"2026/12/17/aliyun-ecs-dns-resolution-fix.html","title":"阿里云 ECS 内网 DNS 失联排查与持久化修复：netplan + systemd-resolved 双层处理"}</script>
+
+<script class="next-config" data-name="calendar" type="application/json">""</script>
+<title>阿里云 ECS 内网 DNS 失联排查与持久化修复：netplan + systemd-resolved 双层处理 | Akawa</title>
+  
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-60YZJHHP9K"></script>
+  <script class="next-config" data-name="google_analytics" type="application/json">{"tracking_id":"G-60YZJHHP9K","only_pageview":false,"measure_protocol_api_secret":null}</script>
+  <script src="/js/third-party/analytics/google-analytics.js" defer></script>
+
+
+
+
+
+
+
+
+  
+<script src="/js/utils.js" defer></script><script src="/js/motion.js" defer></script><script src="/js/sidebar.js" defer></script><script src="/js/next-boot.js" defer></script>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/hexo-generator-searchdb/1.5.0/search.js" integrity="sha256-xFC6PJ82SL9b3WkGjFavNiA9gm5z6UBxWPiu4CYjptg=" crossorigin="anonymous" defer></script>
+<script src="/js/third-party/search/local-search.js" defer></script>
+
+
+
+
+
+
+
+  
+
+
+
+
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7536831447654223" crossorigin="anonymous"></script>
+  <noscript>
+    <link rel="stylesheet" href="/css/noscript.css">
+  </noscript>
+<link rel="alternate" href="/atom.xml" title="Akawa" type="application/atom+xml">
+</head>
+
+<body itemscope itemtype="http://schema.org/WebPage" class="use-motion">
+  <div class="headband"></div>
+
+  <main class="main">
+    <div class="column">
+      <header class="header" itemscope itemtype="http://schema.org/WPHeader"><div class="site-brand-container">
+  <div class="site-nav-search popup-trigger" aria-label="搜索" role="button">
+      <i class="fa fa-search fa-fw fa-lg"></i>
+  </div>
+
+  <div class="site-meta">
+
+    <a href="/" class="brand" rel="start">
+      <i class="logo-line"></i>
+      <p class="site-title">Akawa</p>
+      <i class="logo-line"></i>
+    </a>
+      <p class="site-subtitle" itemprop="description">ETY001的博客</p>
+  </div>
+
+  <div class="site-nav-toggle" aria-label="切换导航栏" role="button">
+      <i class="fa fa-ellipsis fa-fw fa-lg"></i>
+  </div>
+</div>
+
+
+
+<nav class="site-nav">
+  <ul class="main-menu menu"><li class="menu-item menu-item-首页"><a href="/" rel="section"><i class="fa fa-home fa-fw"></i>首页</a></li><li class="menu-item menu-item-生活"><a href="/life" rel="section"><i class="fa fa-bicycle fa-fw"></i>生活</a></li><li class="menu-item menu-item-关于"><a href="/about/" rel="section"><i class="fa fa-user fa-fw"></i>关于</a></li><li class="menu-item menu-item-dm实验室"><a href="/lab/" rel="section"><i class="fa fa-gear fa-fw"></i>DM实验室</a></li><li class="menu-item menu-item-捐助"><a href="/donate/" rel="section"><i class="fa fa-star fa-fw"></i>捐助</a></li><li class="menu-item menu-item-categories"><a href="/categories/" rel="section"><i class="fa fa-th fa-fw"></i>分类</a></li><li class="menu-item menu-item-标签云"><a href="/tags/" rel="section"><i class="fa fa-tags fa-fw"></i>标签云</a></li><li class="menu-item menu-item-归档"><a href="/archives/" rel="section"><i class="fa fa-archive fa-fw"></i>归档</a></li><li class="menu-item menu-item-友链"><a href="/friendsblog/" rel="section"><i class="fa fa-link fa-fw"></i>友链</a></li>
+      <li class="menu-item menu-item-search">
+        <a role="button" class="popup-trigger"><i class="fa fa-search fa-fw"></i>搜索
+        </a>
+      </li>
+  </ul>
+</nav>
+
+
+
+  
+  <template id="search-popup-template"><div class="search-pop-overlay">
+    <div class="popup search-popup">
+      <div class="search-header">
+        <span class="search-icon">
+          <i class="fa fa-search"></i>
+        </span>
+        <div class="search-input-container">
+          <input autocomplete="off" autocapitalize="off" maxlength="80"
+                placeholder="搜索..." spellcheck="false"
+                type="search" class="search-input">
+        </div>
+        <span class="popup-btn-close" role="button">
+          <i class="fa fa-times-circle"></i>
+        </span>
+      </div>
+      <div class="search-result-container">
+        <div class="search-result-icon">
+          <i class="fa fa-spinner fa-pulse fa-5x"></i>
+        </div>
+      </div>
+    </div>
+  </div></template>
+
+</header>
+        
+  
+  <aside class="sidebar">
+
+    <div class="sidebar-inner sidebar-nav-active sidebar-toc-active">
+      <ul class="sidebar-nav">
+        <li class="sidebar-nav-toc">
+          文章目录
+        </li>
+        <li class="sidebar-nav-overview">
+          站点概览
+        </li>
+      </ul>
+
+      <div class="sidebar-panel-container">
+        <!--noindex-->
+        <div class="post-toc-wrap sidebar-panel">
+            <div class="post-toc animated"><ol class="nav"><li class="nav-item nav-level-1"><a class="nav-link" href="#%E5%BC%95%E5%AD%90"><span class="nav-number">1.</span> <span class="nav-text">引子</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E7%8E%B0%E8%B1%A1%E4%B8%8E%E6%8E%92%E6%9F%A5"><span class="nav-number">2.</span> <span class="nav-text">现象与排查</span></a><ol class="nav-child"><li class="nav-item nav-level-2"><a class="nav-link" href="#%E7%AC%AC%E4%B8%80%E6%AD%A5%EF%BC%9A%E7%A1%AE%E8%AE%A4%E8%A7%A3%E6%9E%90%E6%8C%82%E8%B5%B7"><span class="nav-number">2.1.</span> <span class="nav-text">第一步：确认解析挂起</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E7%AC%AC%E4%BA%8C%E6%AD%A5%EF%BC%9A%E5%88%86%E8%BE%A8%E2%80%9D%E5%86%85%E7%BD%91-DNS-%E6%8C%82%E4%BA%86%E2%80%9D%E8%BF%98%E6%98%AF%E2%80%9D%E5%87%BA%E7%AB%99%E7%BD%91%E7%BB%9C%E6%8C%82%E4%BA%86%E2%80%9D"><span class="nav-number">2.2.</span> <span class="nav-text">第二步：分辨”内网 DNS 挂了”还是”出站网络挂了”</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#%E7%AC%AC%E4%B8%89%E4%B8%AA%E5%9D%91%EF%BC%9A-etc-resolv-conf-%E6%98%AF%E8%BD%AF%E9%93%BE"><span class="nav-number">2.3.</span> <span class="nav-text">第三个坑：&#x2F;etc&#x2F;resolv.conf 是软链</span></a></li></ol></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E4%BF%AE%E5%A4%8D%E6%96%B9%E6%A1%88"><span class="nav-number">3.</span> <span class="nav-text">修复方案</span></a><ol class="nav-child"><li class="nav-item nav-level-2"><a class="nav-link" href="#1-netplan%EF%BC%9A%E5%81%9C%E6%AD%A2%E4%BB%8E-DHCP-%E6%B3%A8%E5%85%A5-DNS"><span class="nav-number">3.1.</span> <span class="nav-text">1. netplan：停止从 DHCP 注入 DNS</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#2-resolved-conf%EF%BC%9A%E5%86%99%E6%AD%BB%E5%85%A8%E5%B1%80-DNS-%E4%B8%8A%E6%B8%B8"><span class="nav-number">3.2.</span> <span class="nav-text">2. resolved.conf：写死全局 DNS 上游</span></a></li><li class="nav-item nav-level-2"><a class="nav-link" href="#3-%E5%BA%94%E7%94%A8%E5%B9%B6%E9%AA%8C%E8%AF%81"><span class="nav-number">3.3.</span> <span class="nav-text">3. 应用并验证</span></a></li></ol></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E9%AA%8C%E8%AF%81%E6%B8%85%E5%8D%95"><span class="nav-number">4.</span> <span class="nav-text">验证清单</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E5%87%A0%E7%82%B9%E8%A1%A5%E5%85%85"><span class="nav-number">5.</span> <span class="nav-text">几点补充</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E6%80%BB%E7%BB%93"><span class="nav-number">6.</span> <span class="nav-text">总结</span></a></li></ol></div>
+        </div>
+        <!--/noindex-->
+
+        <div class="site-overview-wrap sidebar-panel">
+          <div class="site-author animated" itemprop="author" itemscope itemtype="http://schema.org/Person">
+    <img class="site-author-image" itemprop="image" alt="ETY001"
+      src="/img/logo.jpg">
+  <p class="site-author-name" itemprop="name">ETY001</p>
+  <div class="site-description" itemprop="description">ETY001的博客</div>
+</div>
+<div class="site-state-wrap animated">
+  <nav class="site-state">
+      <div class="site-state-item site-state-posts">
+        <a href="/archives/">
+          <span class="site-state-item-count">494</span>
+          <span class="site-state-item-name">日志</span>
+        </a>
+      </div>
+      <div class="site-state-item site-state-tags">
+          <a href="/tags/">
+        <span class="site-state-item-count">92</span>
+        <span class="site-state-item-name">标签</span></a>
+      </div>
+  </nav>
+</div>
+  <div class="links-of-author animated">
+      <span class="links-of-author-item">
+        <a href="https://github.com/ety001" title="GitHub → https:&#x2F;&#x2F;github.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="github fa-fw"></i>GitHub</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="mailto:work@akawa.ink" title="E-Mail → mailto:work@akawa.ink" rel="noopener me" target="_blank"><i class="envelope fa-fw"></i>E-Mail</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="https://weibo.com/ety001" title="Weibo → https:&#x2F;&#x2F;weibo.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="weibo fa-fw"></i>Weibo</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="https://twitter.com/ety001" title="Twitter → https:&#x2F;&#x2F;twitter.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="twitter fa-fw"></i>Twitter</a>
+      </span>
+  </div>
+
+        </div>
+      </div>
+    </div>
+
+    
+  </aside>
+
+
+    </div>
+
+    <div class="main-inner post posts-expand">
+
+
+  
+
+
+<div class="post-block">
+  
+  
+
+  <article itemscope itemtype="http://schema.org/Article" class="post-content" lang="zh-CN">
+    <link itemprop="mainEntityOfPage" href="https://blog.akawa.ink/2026/12/17/aliyun-ecs-dns-resolution-fix.html">
+
+    <span hidden itemprop="author" itemscope itemtype="http://schema.org/Person">
+      <meta itemprop="image" content="/img/logo.jpg">
+      <meta itemprop="name" content="ETY001">
+    </span>
+
+    <span hidden itemprop="publisher" itemscope itemtype="http://schema.org/Organization">
+      <meta itemprop="name" content="Akawa">
+      <meta itemprop="description" content="ETY001的博客">
+    </span>
+
+    <span hidden itemprop="post" itemscope itemtype="http://schema.org/CreativeWork">
+      <meta itemprop="name" content="阿里云 ECS 内网 DNS 失联排查与持久化修复：netplan + systemd-resolved 双层处理 | Akawa">
+      <meta itemprop="description" content="">
+    </span>
+      <header class="post-header">
+        <h1 class="post-title" itemprop="name headline">
+          阿里云 ECS 内网 DNS 失联排查与持久化修复：netplan + systemd-resolved 双层处理
+        </h1>
+
+        <div class="post-meta-container">
+          <div class="post-meta">
+    <span class="post-meta-item">
+      <span class="post-meta-item-icon">
+        <i class="far fa-calendar"></i>
+      </span>
+      <span class="post-meta-item-text">发表于</span>
+
+      <time title="创建时间：2026-12-17 23:30:00" itemprop="dateCreated datePublished" datetime="2026-12-17T23:30:00+08:00">2026-12-17</time>
+    </span>
+
+  
+</div>
+
+        </div>
+      </header>
+
+    
+    
+    
+    <div class="post-body" itemprop="articleBody"><h1 id="引子"><a href="#引子" class="headerlink" title="引子"></a>引子</h1><p>某天夜里收到一波服务告警：多台阿里云 ECS 上一组通过 frp 做内网穿透的服务全部断连。检查发现一个很典型的症状组合——<strong>所有直连 IP 的服务活着，所有依赖域名解析的服务全断</strong>。</p>
+<p>这种组合第一嫌疑就是 DNS。本文记录这次排查和最终的持久化修复方案，核心结论是两条：阿里云内网 DNS（<code>100.100.2.136/138</code>）存在对部分实例失联的老毛病；而这类镜像上的 <code>/etc/resolv.conf</code> 是 systemd-resolved 管理的软链，直接改文件是无效的，必须改到 netplan 和 resolved 层。</p>
+<h1 id="现象与排查"><a href="#现象与排查" class="headerlink" title="现象与排查"></a>现象与排查</h1><h2 id="第一步：确认解析挂起"><a href="#第一步：确认解析挂起" class="headerlink" title="第一步：确认解析挂起"></a>第一步：确认解析挂起</h2><p><code>getent hosts</code> 对任何域名都会挂起到超时，而不是快速失败。这是第一个信号：解析器本身有问题，而不是上游域名不存在。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">timeout</span> 8 getent hosts example.com</span><br><span class="line"><span class="comment"># 命令挂起，超时被砍</span></span><br></pre></td></tr></table></figure>
+
+<h2 id="第二步：分辨”内网-DNS-挂了”还是”出站网络挂了”"><a href="#第二步：分辨”内网-DNS-挂了”还是”出站网络挂了”" class="headerlink" title="第二步：分辨”内网 DNS 挂了”还是”出站网络挂了”"></a>第二步：分辨”内网 DNS 挂了”还是”出站网络挂了”</h2><p>看 <code>/etc/resolv.conf</code> 指向的解析器是阿里云内网 DNS：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">cat</span> /etc/resolv.conf</span><br><span class="line"><span class="comment"># nameserver 100.100.2.136</span></span><br><span class="line"><span class="comment"># nameserver 100.100.2.138</span></span><br></pre></td></tr></table></figure>
+
+<p><code>100.100.2.136/138</code> 是阿里云文档里的内网 DNS 地址，所有 ECS 实例默认通过 DHCP 注入这两个。接下来直接测这两个地址的 53 端口连通性，再拿公共 DNS 做对照组：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">for</span> ns <span class="keyword">in</span> 100.100.2.136 100.100.2.138 8.8.8.8 1.1.1.1; <span class="keyword">do</span></span><br><span class="line">  <span class="built_in">timeout</span> 4 bash <span class="attr">-c</span> <span class="string">&quot;&lt;/dev/tcp/<span class="variable">$ns</span>/53&quot;</span> 2&gt;/dev/null \</span><br><span class="line">    &amp;&amp; <span class="built_in">echo</span> <span class="string">&quot;<span class="variable">$ns</span>:53 OK&quot;</span> || <span class="built_in">echo</span> <span class="string">&quot;<span class="variable">$ns</span>:53 FAIL&quot;</span></span><br><span class="line"><span class="keyword">done</span></span><br></pre></td></tr></table></figure>
+
+<p>实测结果非常清晰：</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">100.100.2.136:53 FAIL</span><br><span class="line">100.100.2.138:53 FAIL</span><br><span class="line">8.8.8.8:53 OK</span><br><span class="line">1.1.1.1:53 OK</span><br></pre></td></tr></table></figure>
+
+<p><strong>内网 DNS 从这台实例完全不可达，公共 DNS 一切正常</strong>。也就是说实例的出站网络是好的，断的只是到内网 DNS 的路。同一批实例里还有一台的内网 DNS 是正常的，说明这是按实例粒度发生的故障（阿里云的老毛病，同一服务在不同实例上表现不一），而不是区域级事故。</p>
+<p>frp 隧道之所以还活着，是因为 frps 的地址在部分配置里写的是 IP；而依赖域名转发的所有条目，在 frpc 每次拨号时都要过一遍 DNS——DNS 挂，它们就全挂。</p>
+<h2 id="第三个坑：-etc-resolv-conf-是软链"><a href="#第三个坑：-etc-resolv-conf-是软链" class="headerlink" title="第三个坑：&#x2F;etc&#x2F;resolv.conf 是软链"></a>第三个坑：&#x2F;etc&#x2F;resolv.conf 是软链</h2><p>顺手修 DNS 时最容易踩的坑：<code>/etc/resolv.conf</code> 不是普通文件，而是指向 <code>/run/systemd/resolve/resolv.conf</code> 的软链：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">ls</span> <span class="attr">-la</span> /etc/resolv.conf</span><br><span class="line"><span class="comment"># lrwxrwxrwx ... /etc/resolv.conf -&gt; /run/systemd/resolve/resolv.conf</span></span><br></pre></td></tr></table></figure>
+
+<p><code>systemd-resolved</code> 服务是活的，它会按自己的上游配置刷新这个目标文件。直接编辑 <code>/etc/resolv.conf</code> 实际是透写进 <code>/run</code> 下的临时文件，resolved 下一次刷新就把它重写回内网 DNS——改动看起来生效了，几分钟后悄悄消失。这就是为什么这次修复完全绕开这个文件，改到上层。</p>
+<h1 id="修复方案"><a href="#修复方案" class="headerlink" title="修复方案"></a>修复方案</h1><p>思路分两层：<strong>netplan 层断掉 DHCP 注入的内网 DNS，resolved 层写死公共 DNS 上游</strong>。两层都做才是持久化的——只做 runtime 修改（比如 <code>resolvectl dns</code>），DHCP 续约或重启后会被 DHCP 重新注入的内网 DNS 覆盖回去。</p>
+<h2 id="1-netplan：停止从-DHCP-注入-DNS"><a href="#1-netplan：停止从-DHCP-注入-DNS" class="headerlink" title="1. netplan：停止从 DHCP 注入 DNS"></a>1. netplan：停止从 DHCP 注入 DNS</h2><p>阿里云的镜像用 cloud-init 生成的 netplan 配置（<code>/etc/netplan/50-cloud-init.yaml</code>），在 <code>dhcp4: true</code> 的网卡下加 <code>dhcp4-overrides</code>：</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">network:</span></span><br><span class="line">    <span class="attr">version:</span> <span class="number">2</span></span><br><span class="line">    <span class="attr">ethernets:</span></span><br><span class="line">        <span class="attr">eth0:</span></span><br><span class="line">            <span class="attr">dhcp4:</span> <span class="literal">true</span></span><br><span class="line">            <span class="attr">dhcp4-overrides:</span></span><br><span class="line">                <span class="attr">use-dns:</span> <span class="literal">false</span></span><br></pre></td></tr></table></figure>
+
+<p>这一步之后，DHCP 续约和重启都不会再把 <code>100.100.2.136/138</code> 塞给 resolved。</p>
+<h2 id="2-resolved-conf：写死全局-DNS-上游"><a href="#2-resolved-conf：写死全局-DNS-上游" class="headerlink" title="2. resolved.conf：写死全局 DNS 上游"></a>2. resolved.conf：写死全局 DNS 上游</h2><p>编辑 <code>/etc/systemd/resolved.conf</code>，取消注释并填入公共 DNS：</p>
+<figure class="highlight ini"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="section">[Resolve]</span></span><br><span class="line"><span class="attr">DNS</span>=8.8.8.8 1.1.1.1</span><br><span class="line"><span class="attr">FallbackDNS</span>=8.8.8.8 1.1.1.1</span><br></pre></td></tr></table></figure>
+
+<h2 id="3-应用并验证"><a href="#3-应用并验证" class="headerlink" title="3. 应用并验证"></a>3. 应用并验证</h2><figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br></pre></td><td class="code"><pre><span class="line">netplan apply</span><br><span class="line">systemctl restart systemd-resolved</span><br><span class="line"></span><br><span class="line"><span class="comment"># 确认网卡层 DNS 已切换</span></span><br><span class="line">resolvectl dns</span><br><span class="line"><span class="comment"># Link 2 (eth0): 8.8.8.8 1.1.1.1</span></span><br><span class="line"></span><br><span class="line"><span class="comment"># 确认 /etc/resolv.conf 已被 resolved 重新生成</span></span><br><span class="line"><span class="built_in">cat</span> /etc/resolv.conf</span><br><span class="line"><span class="comment"># nameserver 8.8.8.8</span></span><br><span class="line"><span class="comment"># nameserver 1.1.1.1</span></span><br><span class="line"></span><br><span class="line"><span class="comment"># 端到端验证</span></span><br><span class="line"><span class="built_in">timeout</span> 8 getent hosts example.com &amp;&amp; <span class="built_in">echo</span> OK</span><br></pre></td></tr></table></figure>
+
+<p>注意 <code>netplan apply</code> 会重放网卡配置，DHCP 机器通常续到同一个 IP，SSH 会话不会断；但保险起见在业务低峰做，别在跑批任务的机器上动。</p>
+<h1 id="验证清单"><a href="#验证清单" class="headerlink" title="验证清单"></a>验证清单</h1><p>修复完成后按顺序过一遍，任何一步不过都别算修完：</p>
+<ol>
+<li><code>resolvectl dns</code> —— 网卡的 DNS Servers 不再是 <code>100.100.2.136/138</code></li>
+<li><code>cat /etc/resolv.conf</code> —— 内容是公共 DNS（由 resolved 自动再生，不要再手改）</li>
+<li><code>timeout 8 getent hosts &lt;域名&gt;</code> —— 秒级返回</li>
+<li>依赖域名解析的服务重启后恢复连接</li>
+<li>重启一次实例（或者等 DHCP 续约周期过后再看一眼）确认持久化生效</li>
+</ol>
+<h1 id="几点补充"><a href="#几点补充" class="headerlink" title="几点补充"></a>几点补充</h1><p><strong>为什么不用 chattr +i 锁住 &#x2F;etc&#x2F;resolv.conf？</strong> 网上很多文章给这个方案。它粗暴有效，但和 systemd-resolved 的设计是对抗关系：resolved 之后每次刷新都会写失败报错，日志里全是噪音，而且换一台没有这个锁的机器问题原样复现。把上游配置改对才是正路。</p>
+<p><strong>要不要干脆关掉 systemd-resolved？</strong> 可以（mask 掉服务、把 &#x2F;etc&#x2F;resolv.conf 换成普通文件），但 resolved 还承担本机 stub 解析（127.0.0.53）和 per-link 路由域的职责，容器和 VPN 场景下有依赖。这台机器上 Docker 网络都在跑，我选择保留 resolved、只改它的上游，代价最小。</p>
+<p><strong>内网 DNS 什么时候还会用？</strong> 阿里云内网 DNS 除了公网域名还负责解析阿里云内部服务端点（实例元数据、内网 yum 源等）。如果你的实例用到了这些内网服务，把公共 DNS 换成”公共 DNS 优先 + 内网 DNS 兜底”的组合，或者给内网端点在 resolved 里单独加路由域。纯自托管服务的实例可以放心全切公共 DNS。</p>
+<p><strong>frp 这类穿透工具的建议</strong>：frps 这类必须可达的端点直接写 IP（或自己维护 hosts），把 DNS 从关键路径上拿掉；frpc 里依赖域名的转发条目，上游域名尽量选解析稳定的。DNS 修好之后这一层也会一起恢复，但把关键路径从 DNS 解耦永远值得。</p>
+<h1 id="总结"><a href="#总结" class="headerlink" title="总结"></a>总结</h1><p>这次故障的本质是：<strong>一个平时没人看的底层依赖（DNS），在阿里云侧悄悄失联，把所有依赖域名解析的服务连环拖死</strong>。排查的关键是那个症状组合——“直连 IP 正常、域名全断”——以及一个容易被忽视的坑：新版镜像的 <code>/etc/resolv.conf</code> 不再是普通文件。</p>
+<p>修复的完整姿势是三层一起动：netplan 断 DHCP 注入、resolved 写死公共上游、最后靠 resolved 自动再生 <code>/etc/resolv.conf</code>。改完记得按验证清单过一遍，并确认跨重启仍然生效。</p>
+
+    </div>
+
+    
+    
+    
+
+    <footer class="post-footer">
+          <div class="reward-container">
+  <div>请我一杯咖啡吧！</div>
+  <button>
+    赞赏
+  </button>
+  <div class="post-reward">
+      <div>
+        <img src="/img/wepay.jpg" alt="ETY001 微信">
+        <span>微信</span>
+      </div>
+      <div>
+        <img src="/img/alipay.png" alt="ETY001 支付宝">
+        <span>支付宝</span>
+      </div>
+      <div>
+        <img src="/img/btc.png" alt="ETY001 比特币">
+        <span>比特币</span>
+      </div>
+
+  </div>
+</div>
+
+          
+
+<div class="post-copyright">
+<ul>
+  <li class="post-copyright-author">
+      <strong>原作者： </strong>ety001
+  </li>
+  <li class="post-copyright-link">
+      <strong>本文链接：</strong>
+      <a href="https://blog.akawa.ink/2026/12/17/aliyun-ecs-dns-resolution-fix.html" title="阿里云 ECS 内网 DNS 失联排查与持久化修复：netplan + systemd-resolved 双层处理">https://blog.akawa.ink/2026/12/17/aliyun-ecs-dns-resolution-fix.html</a>
+  </li>
+  <li class="post-copyright-license">
+      <strong>版权声明： </strong>本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" rel="noopener" target="_blank"><i class="fab fa-fw fa-creative-commons"></i>BY-NC-SA</a> 许可协议。转载请注明出处！
+  </li>
+</ul>
+</div>
+
+          <div class="post-tags">
+              <a href="/tags/Linux/" rel="tag"># Linux</a>
+              <a href="/tags/DNS/" rel="tag"># DNS</a>
+              <a href="/tags/%E9%98%BF%E9%87%8C%E4%BA%91/" rel="tag"># 阿里云</a>
+              <a href="/tags/systemd/" rel="tag"># systemd</a>
+              <a href="/tags/%E8%BF%90%E7%BB%B4/" rel="tag"># 运维</a>
+              <a href="/tags/%E8%B8%A9%E5%9D%91/" rel="tag"># 踩坑</a>
+          </div>
+
+        
+
+          <div class="post-nav">
+            <div class="post-nav-item">
+                <a href="/2026/12/08/tuning-qwen4-35b-a3b-on-lazycat-ai-pod.html" rel="prev" title="懒猫算力仓x2 上调优 Qwen4-35B-A3B 实录：从 earlyoom 强杀到 mmap 页缓存博弈">
+                  <i class="fa fa-angle-left"></i> 懒猫算力仓x2 上调优 Qwen4-35B-A3B 实录：从 earlyoom 强杀到 mmap 页缓存博弈
+                </a>
+            </div>
+            <div class="post-nav-item">
+            </div>
+          </div>
+    </footer>
+  </article>
+</div>
+
+
+
+
+
+
+</div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+
+  <div class="copyright">
+    &copy; 2009 – 
+    <span itemprop="copyrightYear">2026</span>
+    <span class="with-love">
+      <i class="fa fa-heart"></i>
+    </span>
+    <span class="author" itemprop="copyrightHolder">ETY001</span>
+  </div>
+  <div class="powered-by">由 <a href="https://hexo.io/" rel="noopener" target="_blank">Hexo</a> & <a href="https://theme-next.js.org/pisces/" rel="noopener" target="_blank">NexT.Pisces</a> 强力驱动
+  </div>
+
+    </div>
+  </footer>
+
+  
+  <div class="toggle sidebar-toggle" role="button">
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+  </div>
+  <div class="back-to-top" role="button" aria-label="返回顶部">
+    <i class="fa fa-arrow-up fa-lg"></i>
+    <span>0%</span>
+  </div>
+  <div class="reading-progress-bar"></div>
+
+  <a href="https://github.com/ety001" class="github-corner" title="在 GitHub 上关注我" aria-label="在 GitHub 上关注我" rel="noopener" target="_blank"><svg width="80" height="80" viewBox="0 0 250 250" aria-hidden="true"><path d="M0,0 L115,115 L130,115 L142,142 L250,250 L250,0 Z"></path><path d="M128.3,109.0 C113.8,99.7 119.0,89.6 119.0,89.6 C122.0,82.7 120.5,78.6 120.5,78.6 C119.2,72.0 123.4,76.3 123.4,76.3 C127.3,80.9 125.5,87.3 125.5,87.3 C122.9,97.6 130.6,101.9 134.4,103.2" fill="currentColor" style="transform-origin: 130px 106px;" class="octo-arm"></path><path d="M115.0,115.0 C114.9,115.1 118.7,116.5 119.8,115.4 L133.7,101.6 C136.9,99.2 139.9,98.4 142.2,98.6 C133.8,88.0 127.5,74.4 143.8,58.0 C148.5,53.4 154.0,51.2 159.7,51.0 C160.3,49.4 163.2,43.6 171.4,40.1 C171.4,40.1 176.1,42.5 178.8,56.2 C183.1,58.6 187.2,61.8 190.9,65.4 C194.5,69.0 197.7,73.2 200.1,77.6 C213.8,80.2 216.3,84.9 216.3,84.9 C212.7,93.1 206.9,96.0 205.4,96.6 C205.1,102.4 203.0,107.8 198.3,112.5 C181.9,128.9 168.3,122.5 157.7,114.1 C157.9,116.9 156.7,120.9 152.7,124.9 L141.0,136.5 C139.8,137.7 141.6,141.9 141.8,141.8 Z" fill="currentColor" class="octo-body"></path></svg></a>
+
+<noscript>
+  <div class="noscript-warning">Theme NexT works best with JavaScript enabled</div>
+</noscript>
+
+</body>
+</html>

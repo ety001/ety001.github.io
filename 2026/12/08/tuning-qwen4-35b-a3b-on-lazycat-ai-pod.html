@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width">
+<meta name="theme-color" content="#222"><meta name="generator" content="Hexo 7.3.0">
+
+  <link rel="apple-touch-icon" sizes="180x180" href="/img/favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/img/favicon.ico">
+  <link rel="icon" type="image/png" sizes="16x16" href="/img/favicon.ico">
+  <link rel="mask-icon" href="/img/favicon.ico" color="#222">
+  <link rel="manifest" href="/site.webmanifest">
+
+<link rel="stylesheet" href="/css/main.css">
+
+
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/7.3.1/css/all.min.css" integrity="sha256-4Lad8m4ZWW1Lgb9+sMVLYEfnIh7BjV1NQMEe79Pviks=" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/animate.css/3.1.1/animate.min.css" integrity="sha256-PR7ttpcvz8qrF57fur/yAx1qXMFJeJFiA6pSzWi0OIE=" crossorigin="anonymous">
+
+<script class="next-config" data-name="main" type="application/json">{"hostname":"blog.akawa.ink","root":"/","images":"/images","scheme":"Pisces","darkmode":false,"version":"8.29.1","exturl":false,"sidebar":{"position":"left","width_expanded":320,"width_dual_column":240,"display":"post","padding":18,"offset":12},"hljswrap":true,"codeblock":{"theme":{"light":"default","dark":"stackoverflow-dark"},"prism":{"light":"prism","dark":"prism-dark"},"copy_button":{"enable":false,"style":null},"fold":{"enable":false,"height":500},"language":false},"bookmark":{"enable":false,"color":"#222","save":"auto"},"mediumzoom":false,"lazyload":false,"pangu":false,"comments":{"style":"tabs","active":null,"storage":true,"lazyload":false,"nav":null},"stickytabs":false,"motion":{"enable":true,"async":false,"duration":200,"transition":{"menu_item":"fadeInDown","post_block":"fadeIn","post_header":"fadeInDown","post_body":"fadeInDown","coll_header":"fadeInLeft","sidebar":"fadeInUp"}},"i18n":{"placeholder":"搜索...","empty":"没有找到任何搜索结果：${query}","hits_time":"找到 ${hits} 个搜索结果（用时 ${time} 毫秒）","hits":"找到 ${hits} 个搜索结果"},"path":"/search.xml","localsearch":{"enable":true,"top_n_per_article":1,"unescape":false,"preload":false,"trigger":"auto"}}</script><script src="/js/config.js" defer></script>
+
+    <meta name="description" content="引子最近我在懒猫算力仓x2（NVIDIA Jetson AGX Orin，64GB 统一内存，系统可用约 61 GiB）上把主力本地模型换成了 Qwen4-35B-A3B（Q4_K_M 主模型 32G + 视觉 mmproj 861M + MTP 草稿 1021M，合计约 33.9 GiB），通过 Magpie 中转代理接入 pi coding agent，用来跑日常的全栈编码会话。 过去几天经历">
+<meta property="og:type" content="article">
+<meta property="og:title" content="懒猫算力仓x2 上调优 Qwen4-35B-A3B 实录：从 earlyoom 强杀到 mmap 页缓存博弈">
+<meta property="og:url" content="https://blog.akawa.ink/2026/12/08/tuning-qwen4-35b-a3b-on-lazycat-ai-pod.html">
+<meta property="og:site_name" content="Akawa">
+<meta property="og:description" content="引子最近我在懒猫算力仓x2（NVIDIA Jetson AGX Orin，64GB 统一内存，系统可用约 61 GiB）上把主力本地模型换成了 Qwen4-35B-A3B（Q4_K_M 主模型 32G + 视觉 mmproj 861M + MTP 草稿 1021M，合计约 33.9 GiB），通过 Magpie 中转代理接入 pi coding agent，用来跑日常的全栈编码会话。 过去几天经历">
+<meta property="og:locale" content="zh_CN">
+<meta property="article:published_time" content="2026-12-08T18:55:00.000Z">
+<meta property="article:modified_time" content="2026-12-08T18:51:04.000Z">
+<meta property="article:author" content="ETY001">
+<meta property="article:tag" content="经验">
+<meta property="article:tag" content="AI">
+<meta property="article:tag" content="性能调优">
+<meta property="article:tag" content="LLM">
+<meta property="article:tag" content="Agent">
+<meta property="article:tag" content="pi">
+<meta name="twitter:card" content="summary">
+
+
+<link rel="canonical" href="https://blog.akawa.ink/2026/12/08/tuning-qwen4-35b-a3b-on-lazycat-ai-pod.html">
+
+
+<script class="next-config" data-name="page" type="application/json">{"sidebar":"","isHome":false,"isPost":true,"lang":"zh-CN","comments":true,"permalink":"https://blog.akawa.ink/2026/12/08/tuning-qwen4-35b-a3b-on-lazycat-ai-pod.html","path":"2026/12/08/tuning-qwen4-35b-a3b-on-lazycat-ai-pod.html","title":"懒猫算力仓x2 上调优 Qwen4-35B-A3B 实录：从 earlyoom 强杀到 mmap 页缓存博弈"}</script>
+
+<script class="next-config" data-name="calendar" type="application/json">""</script>
+<title>懒猫算力仓x2 上调优 Qwen4-35B-A3B 实录：从 earlyoom 强杀到 mmap 页缓存博弈 | Akawa</title>
+  
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-60YZJHHP9K"></script>
+  <script class="next-config" data-name="google_analytics" type="application/json">{"tracking_id":"G-60YZJHHP9K","only_pageview":false,"measure_protocol_api_secret":null}</script>
+  <script src="/js/third-party/analytics/google-analytics.js" defer></script>
+
+
+
+
+
+
+
+
+  
+<script src="/js/utils.js" defer></script><script src="/js/motion.js" defer></script><script src="/js/sidebar.js" defer></script><script src="/js/next-boot.js" defer></script>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/hexo-generator-searchdb/1.5.0/search.js" integrity="sha256-xFC6PJ82SL9b3WkGjFavNiA9gm5z6UBxWPiu4CYjptg=" crossorigin="anonymous" defer></script>
+<script src="/js/third-party/search/local-search.js" defer></script>
+
+
+
+
+
+
+
+  
+
+
+
+
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7536831447654223" crossorigin="anonymous"></script>
+  <noscript>
+    <link rel="stylesheet" href="/css/noscript.css">
+  </noscript>
+<link rel="alternate" href="/atom.xml" title="Akawa" type="application/atom+xml">
+</head>
+
+<body itemscope itemtype="http://schema.org/WebPage" class="use-motion">
+  <div class="headband"></div>
+
+  <main class="main">
+    <div class="column">
+      <header class="header" itemscope itemtype="http://schema.org/WPHeader"><div class="site-brand-container">
+  <div class="site-nav-search popup-trigger" aria-label="搜索" role="button">
+      <i class="fa fa-search fa-fw fa-lg"></i>
+  </div>
+
+  <div class="site-meta">
+
+    <a href="/" class="brand" rel="start">
+      <i class="logo-line"></i>
+      <p class="site-title">Akawa</p>
+      <i class="logo-line"></i>
+    </a>
+      <p class="site-subtitle" itemprop="description">ETY001的博客</p>
+  </div>
+
+  <div class="site-nav-toggle" aria-label="切换导航栏" role="button">
+      <i class="fa fa-ellipsis fa-fw fa-lg"></i>
+  </div>
+</div>
+
+
+
+<nav class="site-nav">
+  <ul class="main-menu menu"><li class="menu-item menu-item-首页"><a href="/" rel="section"><i class="fa fa-home fa-fw"></i>首页</a></li><li class="menu-item menu-item-生活"><a href="/life" rel="section"><i class="fa fa-bicycle fa-fw"></i>生活</a></li><li class="menu-item menu-item-关于"><a href="/about/" rel="section"><i class="fa fa-user fa-fw"></i>关于</a></li><li class="menu-item menu-item-dm实验室"><a href="/lab/" rel="section"><i class="fa fa-gear fa-fw"></i>DM实验室</a></li><li class="menu-item menu-item-捐助"><a href="/donate/" rel="section"><i class="fa fa-star fa-fw"></i>捐助</a></li><li class="menu-item menu-item-categories"><a href="/categories/" rel="section"><i class="fa fa-th fa-fw"></i>分类</a></li><li class="menu-item menu-item-标签云"><a href="/tags/" rel="section"><i class="fa fa-tags fa-fw"></i>标签云</a></li><li class="menu-item menu-item-归档"><a href="/archives/" rel="section"><i class="fa fa-archive fa-fw"></i>归档</a></li><li class="menu-item menu-item-友链"><a href="/friendsblog/" rel="section"><i class="fa fa-link fa-fw"></i>友链</a></li>
+      <li class="menu-item menu-item-search">
+        <a role="button" class="popup-trigger"><i class="fa fa-search fa-fw"></i>搜索
+        </a>
+      </li>
+  </ul>
+</nav>
+
+
+
+  
+  <template id="search-popup-template"><div class="search-pop-overlay">
+    <div class="popup search-popup">
+      <div class="search-header">
+        <span class="search-icon">
+          <i class="fa fa-search"></i>
+        </span>
+        <div class="search-input-container">
+          <input autocomplete="off" autocapitalize="off" maxlength="80"
+                placeholder="搜索..." spellcheck="false"
+                type="search" class="search-input">
+        </div>
+        <span class="popup-btn-close" role="button">
+          <i class="fa fa-times-circle"></i>
+        </span>
+      </div>
+      <div class="search-result-container">
+        <div class="search-result-icon">
+          <i class="fa fa-spinner fa-pulse fa-5x"></i>
+        </div>
+      </div>
+    </div>
+  </div></template>
+
+</header>
+        
+  
+  <aside class="sidebar">
+
+    <div class="sidebar-inner sidebar-nav-active sidebar-toc-active">
+      <ul class="sidebar-nav">
+        <li class="sidebar-nav-toc">
+          文章目录
+        </li>
+        <li class="sidebar-nav-overview">
+          站点概览
+        </li>
+      </ul>
+
+      <div class="sidebar-panel-container">
+        <!--noindex-->
+        <div class="post-toc-wrap sidebar-panel">
+            <div class="post-toc animated"><ol class="nav"><li class="nav-item nav-level-1"><a class="nav-link" href="#%E5%BC%95%E5%AD%90"><span class="nav-number">1.</span> <span class="nav-text">引子</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E4%B8%80%E3%80%81%E6%95%B4%E4%BD%93%E9%93%BE%E8%B7%AF%E4%B8%8E%E7%AC%AC%E4%B8%80%E7%89%88%E5%9F%BA%E5%87%86%EF%BC%88v0-1-0%EF%BC%89"><span class="nav-number">2.</span> <span class="nav-text">一、整体链路与第一版基准（v0.1.0）</span></a></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E4%BA%8C%E3%80%81%E7%AC%AC%E4%B8%80%E9%81%93%E5%9D%91%EF%BC%9A256K-%E4%B8%8A%E4%B8%8B%E6%96%87%E8%A7%A6%E5%8F%91-earlyoom-%E5%BC%BA%E6%9D%80"><span class="nav-number">3.</span> <span class="nav-text">二、第一道坑：256K 上下文触发 earlyoom 强杀</span></a><ol class="nav-child"><li class="nav-item nav-level-3"><a class="nav-link" href="#%E7%AE%97%E6%B8%85%E7%BB%9F%E4%B8%80%E5%86%85%E5%AD%98%E8%B4%A6"><span class="nav-number">3.0.1.</span> <span class="nav-text">算清统一内存账</span></a></li></ol></li></ol></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E4%B8%89%E3%80%81%E7%AC%AC%E4%BA%8C%E9%81%93%E5%9D%91%EF%BC%9A%E4%B8%89%E5%B1%82%E5%8F%82%E6%95%B0%E9%93%BE%E4%B8%8E%E6%80%9D%E8%80%83%E6%A1%A3%E4%BD%8D%E7%9A%84%E6%9A%97%E7%A4%81"><span class="nav-number">4.</span> <span class="nav-text">三、第二道坑：三层参数链与思考档位的暗礁</span></a><ol class="nav-child"><li class="nav-item nav-level-3"><a class="nav-link" href="#1-%E4%B8%89%E5%B1%82%E5%8F%82%E6%95%B0%E9%93%BE%E5%BF%85%E9%A1%BB%E5%90%8C%E6%AD%A5"><span class="nav-number">4.0.1.</span> <span class="nav-text">1. 三层参数链必须同步</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#2-%E6%80%9D%E8%80%83%E9%A2%84%E7%AE%97-vs-reasoning-effort"><span class="nav-number">4.0.2.</span> <span class="nav-text">2. 思考预算 vs reasoning_effort</span></a></li></ol></li></ol></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E5%9B%9B%E3%80%81%E5%8D%87%E7%BA%A7-v0-1-3%EF%BC%88%E8%BF%90%E8%A1%8C%E6%97%B6-0-3-0%EF%BC%89%EF%BC%9A128K-%E4%B8%8E-256K-%E7%9A%84-mmap-%E9%A1%B5%E7%BC%93%E5%AD%98%E5%8D%9A%E5%BC%88"><span class="nav-number">5.</span> <span class="nav-text">四、升级 v0.1.3（运行时 0.3.0）：128K 与 256K 的 mmap 页缓存博弈</span></a><ol class="nav-child"><li class="nav-item nav-level-3"><a class="nav-link" href="#1-128K%EF%BC%88-c-131072%EF%BC%89%E4%B8%8B%E7%9A%84%E8%A1%A8%E7%8E%B0%EF%BC%9A%E5%86%85%E5%AD%98%E7%BF%BB%E5%80%8D%E4%BD%99%E9%87%8F-57-tok-s"><span class="nav-number">5.0.1.</span> <span class="nav-text">1. 128K（-c 131072）下的表现：内存翻倍余量 + 57+ tok&#x2F;s</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#2-%E9%87%8D%E6%96%B0%E5%86%B2%E5%87%BB-256K%EF%BC%88-c-262144%EF%BC%89%EF%BC%9A%E4%B8%8D-OOM-%E4%BA%86%EF%BC%8C%E4%BD%86%E4%B8%BA%E4%BB%80%E4%B9%88%E6%8E%89%E9%80%9F%EF%BC%9F"><span class="nav-number">5.0.2.</span> <span class="nav-text">2. 重新冲击 256K（-c 262144）：不 OOM 了，但为什么掉速？</span></a></li><li class="nav-item nav-level-3"><a class="nav-link" href="#3-%E9%A1%BA%E6%89%8B%E9%AA%8C%E8%AF%81%E4%B8%A4%E4%B8%AA%E5%B8%B8%E8%A7%81%E7%96%91%E9%97%AE"><span class="nav-number">5.0.3.</span> <span class="nav-text">3. 顺手验证两个常见疑问</span></a></li></ol></li></ol></li><li class="nav-item nav-level-1"><a class="nav-link" href="#%E4%BA%94%E3%80%81%E6%9C%80%E7%BB%88%E6%8B%8D%E6%9D%BF%E4%B8%8E%E8%B0%83%E4%BC%98%E6%B8%85%E5%8D%95"><span class="nav-number">6.</span> <span class="nav-text">五、最终拍板与调优清单</span></a></li></ol></div>
+        </div>
+        <!--/noindex-->
+
+        <div class="site-overview-wrap sidebar-panel">
+          <div class="site-author animated" itemprop="author" itemscope itemtype="http://schema.org/Person">
+    <img class="site-author-image" itemprop="image" alt="ETY001"
+      src="/img/logo.jpg">
+  <p class="site-author-name" itemprop="name">ETY001</p>
+  <div class="site-description" itemprop="description">ETY001的博客</div>
+</div>
+<div class="site-state-wrap animated">
+  <nav class="site-state">
+      <div class="site-state-item site-state-posts">
+        <a href="/archives/">
+          <span class="site-state-item-count">494</span>
+          <span class="site-state-item-name">日志</span>
+        </a>
+      </div>
+      <div class="site-state-item site-state-tags">
+          <a href="/tags/">
+        <span class="site-state-item-count">92</span>
+        <span class="site-state-item-name">标签</span></a>
+      </div>
+  </nav>
+</div>
+  <div class="links-of-author animated">
+      <span class="links-of-author-item">
+        <a href="https://github.com/ety001" title="GitHub → https:&#x2F;&#x2F;github.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="github fa-fw"></i>GitHub</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="mailto:work@akawa.ink" title="E-Mail → mailto:work@akawa.ink" rel="noopener me" target="_blank"><i class="envelope fa-fw"></i>E-Mail</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="https://weibo.com/ety001" title="Weibo → https:&#x2F;&#x2F;weibo.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="weibo fa-fw"></i>Weibo</a>
+      </span>
+      <span class="links-of-author-item">
+        <a href="https://twitter.com/ety001" title="Twitter → https:&#x2F;&#x2F;twitter.com&#x2F;ety001" rel="noopener me" target="_blank"><i class="twitter fa-fw"></i>Twitter</a>
+      </span>
+  </div>
+
+        </div>
+      </div>
+    </div>
+
+    
+  </aside>
+
+
+    </div>
+
+    <div class="main-inner post posts-expand">
+
+
+  
+
+
+<div class="post-block">
+  
+  
+
+  <article itemscope itemtype="http://schema.org/Article" class="post-content" lang="zh-CN">
+    <link itemprop="mainEntityOfPage" href="https://blog.akawa.ink/2026/12/08/tuning-qwen4-35b-a3b-on-lazycat-ai-pod.html">
+
+    <span hidden itemprop="author" itemscope itemtype="http://schema.org/Person">
+      <meta itemprop="image" content="/img/logo.jpg">
+      <meta itemprop="name" content="ETY001">
+    </span>
+
+    <span hidden itemprop="publisher" itemscope itemtype="http://schema.org/Organization">
+      <meta itemprop="name" content="Akawa">
+      <meta itemprop="description" content="ETY001的博客">
+    </span>
+
+    <span hidden itemprop="post" itemscope itemtype="http://schema.org/CreativeWork">
+      <meta itemprop="name" content="懒猫算力仓x2 上调优 Qwen4-35B-A3B 实录：从 earlyoom 强杀到 mmap 页缓存博弈 | Akawa">
+      <meta itemprop="description" content="">
+    </span>
+      <header class="post-header">
+        <h1 class="post-title" itemprop="name headline">
+          懒猫算力仓x2 上调优 Qwen4-35B-A3B 实录：从 earlyoom 强杀到 mmap 页缓存博弈
+        </h1>
+
+        <div class="post-meta-container">
+          <div class="post-meta">
+    <span class="post-meta-item">
+      <span class="post-meta-item-icon">
+        <i class="far fa-calendar"></i>
+      </span>
+      <span class="post-meta-item-text">发表于</span>
+
+      <time title="创建时间：2026-12-09 02:55:00" itemprop="dateCreated datePublished" datetime="2026-12-09T02:55:00+08:00">2026-12-09</time>
+    </span>
+
+  
+</div>
+
+        </div>
+      </header>
+
+    
+    
+    
+    <div class="post-body" itemprop="articleBody"><h1 id="引子"><a href="#引子" class="headerlink" title="引子"></a>引子</h1><p>最近我在<a target="_blank" rel="noopener" href="https://lazycat.cloud/ai-pod">懒猫算力仓x2</a>（NVIDIA Jetson AGX Orin，64GB 统一内存，系统可用约 61 GiB）上把主力本地模型换成了 <code>Qwen4-35B-A3B</code>（Q4_K_M 主模型 32G + 视觉 mmproj 861M + MTP 草稿 1021M，合计约 33.9 GiB），通过 <code>Magpie</code> 中转代理接入 <code>pi coding agent</code>，用来跑日常的全栈编码会话。</p>
+<p>过去几天经历了一次完整的调优周期：从最初 <code>0.1.0</code> 运行时开 256K 上下文被 <code>earlyoom</code> 半路杀掉，到摸清三层参数链和思考控制机制，再到今天升级 <code>v0.1.3</code>（Orin 运行时 <code>0.3.0</code>）后围绕 <strong>128K vs 256K</strong> 与 <code>mmap</code> 页缓存做了一轮实测博弈——最终在「64GB 统一内存」和「57+ tok&#x2F;s 满速推理」之间找到了清晰的甜点边界。</p>
+<p>这篇文章把整套踩坑过程、实测数据、内存账以及三层联调公式整理出来，供同样在边缘设备上跑本地 Coding Agent 的朋友参考。</p>
+<hr>
+<h1 id="一、整体链路与第一版基准（v0-1-0）"><a href="#一、整体链路与第一版基准（v0-1-0）" class="headerlink" title="一、整体链路与第一版基准（v0.1.0）"></a>一、整体链路与第一版基准（v0.1.0）</h1><p>整条调用链由三层组成：</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">pi coding agent（本地开发机）</span><br><span class="line">  → Magpie 代理网关（仅做协议转发与模型目录暴露）</span><br><span class="line">  → 懒猫算力仓x2：定制版 llama-server（--kv-unified + --spec-type draft-mtp）</span><br></pre></td></tr></table></figure>
+
+<p>刚切到 <code>llama-server</code>（<code>0.1.0</code>）栈时，先用两段总计两百多轮的真实编码会话摸了一遍基准：</p>
+<ul>
+<li><strong>速度与缓存</strong>：Prefill 稳定在 <strong>872–971 tok&#x2F;s</strong>，开启 MTP 投机解码后暖轮 Decode <strong>37.7–46.3 tok&#x2F;s</strong>，服务端前缀缓存命中率高达 **99.1%**，没有出现以前用其他推理栈时的缓存冻结平台期。</li>
+<li><strong>瓶颈在哪</strong>：每轮等待时间里大约 <strong>87% 花在 Decode</strong>，而思考输出（<code>&lt;think&gt;</code>）占了总输出 token 数的 **67%–68%**，并且历史思考会按接近 1:1 的比例回灌进后续上下文。</li>
+</ul>
+<p>跑通功能之后，紧接着就撞上了稳定性问题。</p>
+<hr>
+<h1 id="二、第一道坑：256K-上下文触发-earlyoom-强杀"><a href="#二、第一道坑：256K-上下文触发-earlyoom-强杀" class="headerlink" title="二、第一道坑：256K 上下文触发 earlyoom 强杀"></a>二、第一道坑：256K 上下文触发 <code>earlyoom</code> 强杀</h1><p>在 <code>0.1.0</code> 版本里，我一开始把算力仓上下文开到了 <strong>256K（<code>-c 262144 -np 2 --kv-unified</code>）</strong>。结果在一次长编码会话跑得正顺时，客户端突然报错 <code>server is shutting down</code>，上下文和服务端前缀缓存瞬间清空。</p>
+<p>上算力仓查系统日志，时间精确到秒对上了：<code>lzc-earlyoom</code> 在检测到 <code>MemAvailable</code> 跌破 <strong>5.21%（约 3.28 GiB）</strong> 时，给 <code>llama-server</code>（当时常驻 RSS 高达 <strong>~57 GiB</strong>）发了 <code>SIGTERM</code>。</p>
+<h3 id="算清统一内存账"><a href="#算清统一内存账" class="headerlink" title="算清统一内存账"></a>算清统一内存账</h3><p>Jetson Orin 是统一内存架构，GPU&#x2F;CUDA 侧分配全算进系统内存：</p>
+<ol>
+<li><strong>权重常驻</strong>：主模型 + mmproj + MTP 草稿 ≈ <strong>33.9 GiB</strong>。</li>
+<li><strong>空白闲余量</strong>：在 <code>0.1.0</code> 下开 <code>-c 262144</code> 时，空闲 <code>MemAvailable</code> 只剩约 <strong>8.7 GiB</strong>。</li>
+<li><strong>长生成瞬时尖峰</strong>：KV cache 按需增长加上解码缓冲，会带来约 <strong>5.5 GiB</strong> 的瞬时波动——8.7G 减 5.5G 直接压穿了 3.28G 的 <code>earlyoom</code> 红线。</li>
+</ol>
+<p>把上下文降到 176K（<code>-c 180224</code>）做对照测试后，<code>MemAvailable</code> 回升到了 15.5 GiB 左右，由此实测出该模型 KV cache 真实增量大约是 <strong>~83 KiB&#x2F;token</strong>。另外也顺便验证了一件事：启用 <code>--kv-unified</code> 后，<code>-c</code> 是统一 KV 池的容量，<strong>不会</strong>因为 <code>-np 2</code> 就翻倍占内存，因此没必要硬降成 <code>-np 1</code>。</p>
+<p>为了给 <code>earlyoom</code> 红线留足 3~4 倍余量，当时先把上下文收紧到了 <strong>128K（<code>-c 131072</code>）</strong>，空闲可用内存回到约 <code>19 GiB</code>（长跑十余小时后仍有约 <code>14 GiB</code>），服务彻底稳住。</p>
+<hr>
+<h1 id="三、第二道坑：三层参数链与思考档位的暗礁"><a href="#三、第二道坑：三层参数链与思考档位的暗礁" class="headerlink" title="三、第二道坑：三层参数链与思考档位的暗礁"></a>三、第二道坑：三层参数链与思考档位的暗礁</h1><p>算力仓侧改完 <code>-c</code> 之后，踩出了第二个隐蔽坑：<strong>三层上下文口径如果不一起改，客户端的行为会静默漂移</strong>。</p>
+<h3 id="1-三层参数链必须同步"><a href="#1-三层参数链必须同步" class="headerlink" title="1. 三层参数链必须同步"></a>1. 三层参数链必须同步</h3><p><code>pi coding agent</code> 连接 <code>Magpie</code> 时读取的是本地静态配置文件 <code>~/.pi/agent/models.json</code> 和 <code>settings.json</code>，自动压缩的触发公式是：</p>
+<p>$$\text{压缩触发阈值} &#x3D; \text{contextWindow} - \text{reserveTokens}$$</p>
+<p>并且存在一个硬底线：**<code>reserveTokens</code> 必须大于等于模型的单次输出上限 <code>maxTokens</code>**（这里设为 <code>32768</code>），否则满额回复会直接顶穿上下文窗口。</p>
+<p>如果服务端把 <code>-c</code> 从 256K 降到 128K，而客户端忘记重算 <code>reserveTokens</code>：</p>
+<ul>
+<li>沿用旧的 <code>reserveTokens: 112144</code>，压缩阈值会静默跌到六万多，导致对话动不动提前压缩；</li>
+<li>反过来，如果客户端窗口写得比算力仓 <code>-c</code> 大，对话还没压缩就会先撞上 <code>llama-server</code> 的 <code>context overflow</code> 直接中断轮次。</li>
+</ul>
+<p>在 128K 配置下，三层对齐的最终口径是：</p>
+<ul>
+<li><strong>算力仓 Web UI</strong>：<code>128K</code>（<code>-c 131072</code>）</li>
+<li><strong>Magpie</strong>：模型元数据上下文 <code>128000</code></li>
+<li><strong><code>pi</code> 客户端（所有使用机器同步）</strong>：<code>contextWindow: 131072</code>、<code>maxTokens: 32768</code>、<code>reserveTokens: 35072</code>、<code>keepRecentTokens: 12000</code> → <strong>压缩阈值 &#x3D; 96,000</strong></li>
+</ul>
+<h3 id="2-思考预算-vs-reasoning-effort"><a href="#2-思考预算-vs-reasoning-effort" class="headerlink" title="2. 思考预算 vs reasoning_effort"></a>2. 思考预算 vs <code>reasoning_effort</code></h3><p>在长会话日志里我们还观察到极端单轮「思考爆炸」：一轮只为了读个 CSS 文件，模型却生成了 2.7 万字符（约 7.6K tokens）的 <code>&lt;think&gt;</code> 内容。排查后发现：</p>
+<ul>
+<li><strong>Token 级预算（<code>thinkingBudgets</code>）在这条链路不生效</strong>：服务端当前没有实现硬封顶，且 <code>usage</code> 里也不单独上报 <code>reasoning_tokens</code>（一直为 0）。</li>
+<li>**真正全链路生效的是 <code>reasoning_effort</code><strong>：通过查服务端 <code>/props</code> 的模板能力声明，发现当前 Qwen4 模板</strong>只接受 <code>low</code> &#x2F; <code>high</code> &#x2F; <code>xhigh</code>**，而显式拒绝 <code>minimal</code> &#x2F; <code>medium</code> &#x2F; <code>max</code>。</li>
+<li>反映在 <code>pi</code> 配置里就是：<code>thinkingLevelMap.medium</code> 如果设为 <code>null</code>，切到 <code>medium</code> 档其实不会降档；要真省时间，可以把 <code>medium</code> 映射成 <code>&quot;low&quot;</code>，或者直接按任务阶段切换 <code>low</code> &#x2F; <code>high</code>。</li>
+</ul>
+<hr>
+<h1 id="四、升级-v0-1-3（运行时-0-3-0）：128K-与-256K-的-mmap-页缓存博弈"><a href="#四、升级-v0-1-3（运行时-0-3-0）：128K-与-256K-的-mmap-页缓存博弈" class="headerlink" title="四、升级 v0.1.3（运行时 0.3.0）：128K 与 256K 的 mmap 页缓存博弈"></a>四、升级 v0.1.3（运行时 0.3.0）：128K 与 256K 的 <code>mmap</code> 页缓存博弈</h1><p>很快算力仓推送了 <code>Qwen4-35B-A3B v0.1.3</code>（AGX Orin 运行时 <code>0.3.0</code>），核心改动非常对症：</p>
+<ul>
+<li>默认启用 <code>--load-mode mmap -lzm on --cache-ram 1024 --spec-draft-n-ubatch 256</code>；</li>
+<li>升级无损 SM87 CUDA 内核 + 分块 QSA 计算缓冲 + MTP 动态 FR-Spec，原生上下文解锁到 512K。</li>
+</ul>
+<p>我立刻升级并做了两轮实测，结果非常有意思。</p>
+<h3 id="1-128K（-c-131072）下的表现：内存翻倍余量-57-tok-s"><a href="#1-128K（-c-131072）下的表现：内存翻倍余量-57-tok-s" class="headerlink" title="1. 128K（-c 131072）下的表现：内存翻倍余量 + 57+ tok&#x2F;s"></a>1. 128K（<code>-c 131072</code>）下的表现：内存翻倍余量 + 57+ tok&#x2F;s</h3><p>升级到 <code>0.3.0</code> 后，先维持 128K 测了一组数据：</p>
+<ul>
+<li><strong>内存状态</strong>：刚启动完 <code>MemAvailable</code> 直接跃升到 <strong>32 GiB</strong>（<code>used 29 GiB</code>、<code>buff/cache 20 GiB</code>），热身几轮后稳定在 <strong><code>29–30 GiB</code> 可用</strong>（<code>used 31 GiB</code>、<code>buff/cache 21 GiB</code>），相比 <code>0.1.0</code> 的 <code>14–19 GiB</code> 宽裕了太多。</li>
+<li><strong>首轮冷启动陷阱</strong>：因为开启了 <code>--load-mode mmap</code>，模型权重不会在启动时一股脑锁进内存，而是按需页错误（page-in）加载。**容器刚起好后的第 1 轮推理实测只有 <code>18.7 tok/s</code>**；但从第 2、第 3 轮开始，页缓存一旦热起来，单流 Decode 立刻稳在 **<code>57.0–57.9 tok/s</code>**（MTP 投机解码接收率约 61.5%–62.1%）。</li>
+</ul>
+<h3 id="2-重新冲击-256K（-c-262144）：不-OOM-了，但为什么掉速？"><a href="#2-重新冲击-256K（-c-262144）：不-OOM-了，但为什么掉速？" class="headerlink" title="2. 重新冲击 256K（-c 262144）：不 OOM 了，但为什么掉速？"></a>2. 重新冲击 256K（<code>-c 262144</code>）：不 OOM 了，但为什么掉速？</h3><p>看到 128K 下 <code>MemAvailable</code> 多出近一倍，我自然想把上下文重新拉回 256K，并同步把 Magpie 改到 <code>256000</code>、<code>pi</code> 改成 <code>contextWindow: 256000</code> + <code>reserveTokens: 76000</code>（180K 压缩阈值）。</p>
+<p>确实不再触发 <code>earlyoom</code> 了——256K 空闲 <code>MemAvailable</code> 还有 <code>27 GiB</code>，热身后也还有 <code>23 GiB</code>。<strong>但一跑实测，速度断崖下跌：</strong></p>
+<ul>
+<li>首轮冷加载甚至触发 60 秒超时 &#x2F; 跌到 <code>3.06 tok/s</code>；</li>
+<li>暖态后连续多轮 128-token 生成，Decode 只有 **<code>22.8–26.1 tok/s</code>**（甚至同一组测试里先跑一轮也只到 <code>12.1 tok/s</code>，紧接着复测才到 <code>37.4 tok/s</code>），完全回不到 57+ tok&#x2F;s。</li>
+</ul>
+<p>查了一下 <code>/proc/meminfo</code> 和 <code>/proc/vmstat</code>，根因一目了然：</p>
+<table>
+<thead>
+<tr>
+<th>配置档位</th>
+<th align="right">非缓存 <code>used</code> 内存</th>
+<th align="right"><code>buff/cache</code>（页缓存）</th>
+<th>物理内存余量 vs 32G 主模型</th>
+<th align="right">暖轮单流实测 Decode</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>128K (<code>-c 131072</code>)</strong></td>
+<td align="right">~31 GiB</td>
+<td align="right">~21 GiB（另 <code>free 9 GiB</code>）</td>
+<td>足够兜住 32G 活跃权重</td>
+<td align="right"><strong>54.2–57.9 tok&#x2F;s</strong></td>
+</tr>
+<tr>
+<td><strong>256K (<code>-c 262144</code>)</strong></td>
+<td align="right">~38 GiB</td>
+<td align="right">~21 GiB（<code>free</code> 仅 2.4 GiB）</td>
+<td><code>38 + 32 = 70 GiB &gt; 61 GiB</code>，差 ~9G</td>
+<td align="right"><strong>22.8–26.1 tok&#x2F;s</strong></td>
+</tr>
+</tbody></table>
+<p>这就是统一内存设备上 <code>mmap</code> 的代价：</p>
+<ul>
+<li><strong><code>earlyoom</code> 看的是 <code>MemAvailable</code>（包含可回收的 <code>buff/cache</code>）</strong>，所以 <code>23 GiB</code> 不会触发杀进程；</li>
+<li><strong>但推理速度看的是 <code>物理内存总量 - used</code> 能不能装得下 32G 的主模型文件</strong>。在 256K 下，CUDA 侧与 KV 缓冲区把 <code>used</code> 顶到 38 GiB 后，页缓存最多只留得住约 21 GiB 权重；而 MoE 模型（35B-A3B）每次生成都会激活不同专家分片，导致内核几乎每轮都在从 SSD 重新 <code>page-in</code> 权重（实测每 128 tokens 盘读增长 10~14 MB），生生把算力卡死在磁盘 I&#x2F;O 上。</li>
+</ul>
+<h3 id="3-顺手验证两个常见疑问"><a href="#3-顺手验证两个常见疑问" class="headerlink" title="3. 顺手验证两个常见疑问"></a>3. 顺手验证两个常见疑问</h3><ol>
+<li><strong>开 <code>high</code> 思考会让单 token 吐字掉速吗？</strong><br>不会。同题实测 <code>low</code> vs <code>high</code>，两者走的完全是同一套权重与内核，只是系统提示词里多了一句 <code>Reasoning effort is set to low/high.</code>；<code>high</code> 只是输出思考 token 更多导致总墙钟时间变长，本身不降 <code>tok/s</code>。真正导致掉速的是 256K 挤压了 <code>mmap</code> 页缓存。</li>
+<li><strong>折中开 192K（<code>196608</code>）行不行？</strong><br>按 128K 与 256K 实测插值估算，192K 初始状态 <code>used</code> 大约在 <code>34–35 GiB</code>，浅上下文时速度会明显好于 256K；但随着对话推进，KV cache 按 <code>~83 KiB/token</code> 涨到十几万 token 时，后半段同样会逼近页缓存上限并开始掉速，且 192K 下最大安全压缩阈值也只能设到 150K–160K。</li>
+</ol>
+<hr>
+<h1 id="五、最终拍板与调优清单"><a href="#五、最终拍板与调优清单" class="headerlink" title="五、最终拍板与调优清单"></a>五、最终拍板与调优清单</h1><p>权衡之后，我还是把<strong>算力仓 UI（<code>-c 131072</code>）、Magpie（<code>128000</code>）和全部本地 <code>pi</code> 客户端（<code>contextWindow: 131072</code>, <code>reserveTokens: 35072</code>, 压缩阈值 <code>96,000</code>）统一稳定回 128K</strong>。切回后热身两轮，单流 Decode 立刻恢复到 54+ tok&#x2F;s 档位，<code>MemAvailable</code> 稳稳停在 29 GiB。</p>
+<p>如果你也在 64GB 统一内存的边缘设备上部署类似的大 MoE 模型配合 Coding Agent，这几条经验可以直接复用：</p>
+<ol>
+<li>**防 OOM 看 <code>MemAvailable</code>，防掉速看 <code>61G - used</code>**：开了 <code>--load-mode mmap</code> 之后，内存不够不会先挂，而是先「悄无声息地变慢」。保证空闲加页缓存空间装得下主模型 GGUF，才能稳住标称 TPS。</li>
+<li><strong>容器重启后先预热 1~2 轮</strong>：<code>mmap</code> 模式下首次推理要按需加载权重，速度只有十几 tok&#x2F;s 是正常现象，别急着怀疑内核退化，连发一两条短请求拉进页缓存再测。</li>
+<li><strong>三层窗口口径一定要配平</strong>：推理引擎 <code>-c</code>、中转网关元数据、Agent 本地 <code>contextWindow</code> 与 <code>reserveTokens</code>（须 <code>&gt;= maxTokens</code>）必须同步调整。</li>
+<li><strong>摸清服务端的 <code>reasoning_effort</code> 白名单</strong>：不同运行时模板支持的档位不一样，先打 <code>/props</code> 确认支持列表，再映射客户端的思考快捷键，避免切了档却没生效。</li>
+</ol>
+
+    </div>
+
+    
+    
+    
+
+    <footer class="post-footer">
+          <div class="reward-container">
+  <div>请我一杯咖啡吧！</div>
+  <button>
+    赞赏
+  </button>
+  <div class="post-reward">
+      <div>
+        <img src="/img/wepay.jpg" alt="ETY001 微信">
+        <span>微信</span>
+      </div>
+      <div>
+        <img src="/img/alipay.png" alt="ETY001 支付宝">
+        <span>支付宝</span>
+      </div>
+      <div>
+        <img src="/img/btc.png" alt="ETY001 比特币">
+        <span>比特币</span>
+      </div>
+
+  </div>
+</div>
+
+          
+
+<div class="post-copyright">
+<ul>
+  <li class="post-copyright-author">
+      <strong>原作者： </strong>ety001
+  </li>
+  <li class="post-copyright-link">
+      <strong>本文链接：</strong>
+      <a href="https://blog.akawa.ink/2026/12/08/tuning-qwen4-35b-a3b-on-lazycat-ai-pod.html" title="懒猫算力仓x2 上调优 Qwen4-35B-A3B 实录：从 earlyoom 强杀到 mmap 页缓存博弈">https://blog.akawa.ink/2026/12/08/tuning-qwen4-35b-a3b-on-lazycat-ai-pod.html</a>
+  </li>
+  <li class="post-copyright-license">
+      <strong>版权声明： </strong>本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" rel="noopener" target="_blank"><i class="fab fa-fw fa-creative-commons"></i>BY-NC-SA</a> 许可协议。转载请注明出处！
+  </li>
+</ul>
+</div>
+
+          <div class="post-tags">
+              <a href="/tags/%E7%BB%8F%E9%AA%8C/" rel="tag"># 经验</a>
+              <a href="/tags/AI/" rel="tag"># AI</a>
+              <a href="/tags/%E6%80%A7%E8%83%BD%E8%B0%83%E4%BC%98/" rel="tag"># 性能调优</a>
+              <a href="/tags/LLM/" rel="tag"># LLM</a>
+              <a href="/tags/Agent/" rel="tag"># Agent</a>
+              <a href="/tags/pi/" rel="tag"># pi</a>
+          </div>
+
+        
+
+          <div class="post-nav">
+            <div class="post-nav-item">
+                <a href="/2026/11/30/inkling-2-mini-agent-two-prs-retrospective.html" rel="prev" title="3.4B 激活参数的本地模型，独立交付了两个 PR：15.6 小时会话全复盘">
+                  <i class="fa fa-angle-left"></i> 3.4B 激活参数的本地模型，独立交付了两个 PR：15.6 小时会话全复盘
+                </a>
+            </div>
+            <div class="post-nav-item">
+                <a href="/2026/12/17/aliyun-ecs-dns-resolution-fix.html" rel="next" title="阿里云 ECS 内网 DNS 失联排查与持久化修复：netplan + systemd-resolved 双层处理">
+                  阿里云 ECS 内网 DNS 失联排查与持久化修复：netplan + systemd-resolved 双层处理 <i class="fa fa-angle-right"></i>
+                </a>
+            </div>
+          </div>
+    </footer>
+  </article>
+</div>
+
+
+
+
+
+
+</div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+
+  <div class="copyright">
+    &copy; 2009 – 
+    <span itemprop="copyrightYear">2026</span>
+    <span class="with-love">
+      <i class="fa fa-heart"></i>
+    </span>
+    <span class="author" itemprop="copyrightHolder">ETY001</span>
+  </div>
+  <div class="powered-by">由 <a href="https://hexo.io/" rel="noopener" target="_blank">Hexo</a> & <a href="https://theme-next.js.org/pisces/" rel="noopener" target="_blank">NexT.Pisces</a> 强力驱动
+  </div>
+
+    </div>
+  </footer>
+
+  
+  <div class="toggle sidebar-toggle" role="button">
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+    <span class="toggle-line"></span>
+  </div>
+  <div class="back-to-top" role="button" aria-label="返回顶部">
+    <i class="fa fa-arrow-up fa-lg"></i>
+    <span>0%</span>
+  </div>
+  <div class="reading-progress-bar"></div>
+
+  <a href="https://github.com/ety001" class="github-corner" title="在 GitHub 上关注我" aria-label="在 GitHub 上关注我" rel="noopener" target="_blank"><svg width="80" height="80" viewBox="0 0 250 250" aria-hidden="true"><path d="M0,0 L115,115 L130,115 L142,142 L250,250 L250,0 Z"></path><path d="M128.3,109.0 C113.8,99.7 119.0,89.6 119.0,89.6 C122.0,82.7 120.5,78.6 120.5,78.6 C119.2,72.0 123.4,76.3 123.4,76.3 C127.3,80.9 125.5,87.3 125.5,87.3 C122.9,97.6 130.6,101.9 134.4,103.2" fill="currentColor" style="transform-origin: 130px 106px;" class="octo-arm"></path><path d="M115.0,115.0 C114.9,115.1 118.7,116.5 119.8,115.4 L133.7,101.6 C136.9,99.2 139.9,98.4 142.2,98.6 C133.8,88.0 127.5,74.4 143.8,58.0 C148.5,53.4 154.0,51.2 159.7,51.0 C160.3,49.4 163.2,43.6 171.4,40.1 C171.4,40.1 176.1,42.5 178.8,56.2 C183.1,58.6 187.2,61.8 190.9,65.4 C194.5,69.0 197.7,73.2 200.1,77.6 C213.8,80.2 216.3,84.9 216.3,84.9 C212.7,93.1 206.9,96.0 205.4,96.6 C205.1,102.4 203.0,107.8 198.3,112.5 C181.9,128.9 168.3,122.5 157.7,114.1 C157.9,116.9 156.7,120.9 152.7,124.9 L141.0,136.5 C139.8,137.7 141.6,141.9 141.8,141.8 Z" fill="currentColor" class="octo-body"></path></svg></a>
+
+<noscript>
+  <div class="noscript-warning">Theme NexT works best with JavaScript enabled</div>
+</noscript>
+
+</body>
+</html>
